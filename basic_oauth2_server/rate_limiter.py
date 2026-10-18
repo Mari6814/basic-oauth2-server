@@ -54,6 +54,8 @@ class RateLimiter:
             del self._trackers[ip]
 
     def is_rate_limited(self, client_ip: str) -> bool:
+        if self.requests_per_minute <= 0:
+            return False
         tracker = self._get_tracker(client_ip)
         if tracker is None:
             return False
@@ -71,14 +73,18 @@ class RateLimiter:
         return False
 
     def get_remaining(self, client_ip: str) -> int:
+        if self.requests_per_minute <= 0:
+            return 0
         tracker = self._trackers.get(client_ip, [])
         now = time.time()
         valid = [ts for ts in tracker if now - ts < self.window_size]
         return max(0, self.requests_per_minute - len(valid))
 
     def get_reset_time(self, client_ip: str) -> int:
-        tracker = self._trackers.get(client_ip, [])
         now = time.time()
+        if self.requests_per_minute <= 0:
+            return int(now)
+        tracker = self._trackers.get(client_ip, [])
         valid = [ts for ts in tracker if now - ts < self.window_size]
         if not valid:
             return int(now)

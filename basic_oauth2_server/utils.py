@@ -6,35 +6,18 @@ from pathlib import Path
 
 def decode_prefixed_utf8(value: str, allow_from_file: bool = False) -> bytes:
     """
-    Parse a value from various encodings into bytes.
+    Decode a secret CLI value.
 
-    Args:
-        value: The utf-8 string to decode into bytes. Supported formats:
-            - ``@path/to/file``: Read contents from file. The file is expected to contain bytes. Its content will not be decoded.
-            - ``base64:<base64 string>``: Standard base64 encoded value. Padding is optional.
-            - ``base64url:<base64url string>``: URL-safe base64 encoded value. Padding is optional. May silently ignore non-URL-safe characters.
-            - ``hex:<hex string>`` or ``0x<hex string>``: Hexadecimal encoded value
-            - else: Treated as plain text and encoded as UTF-8 bytes
-        allow_from_file: Whether to allow reading from files.
+    Inline encodings are selected with a prefix:
+        - ``base64:<base64 string>``: Standard base64 encoded value. Padding is optional.
+        - ``base64url:<base64url string>``: URL-safe base64 encoded value. Padding is optional.
+        - ``hex:<hex string>`` or ``0x<hex string>``: Hexadecimal encoded value.
+        - ``-----BEGIN ...``: Inline PEM value.
 
-    Returns:
-        Decoded bytes from the input string.
-
-    Raises:
-        FileNotFoundError: If @ prefix is used but file doesn't exist.
-        ValueError: If base64 or hex decoding fails, or if file reading is not allowed.
+    Everything else is treated as a file path (when ``allow_from_file`` is
+    enabled). Plain inline text is deliberately not accepted so secrets do not
+    end up in shell history or process listings.
     """
-    if value.startswith("@"):
-        if not allow_from_file:
-            raise ValueError(
-                "Reading from file has been disabled. To enable, set allow_from_file=True"
-            )
-        # Remove the @ prefix and read the file
-        file_path = Path(value[1:])
-        if not file_path.is_file():
-            raise FileNotFoundError(f"Secret file not found: {file_path}")
-        return file_path.read_bytes()
-
     if value.startswith("base64:"):
         encoded = value[7:]
         if not encoded:
@@ -66,5 +49,16 @@ def decode_prefixed_utf8(value: str, allow_from_file: bool = False) -> bytes:
         except Exception as e:
             raise ValueError(f"Invalid hex encoding: {e}") from e
 
-    # Plain text
-    return value.encode("utf-8")
+    if value.startswith("-----"):
+        return value.encode("utf-8")
+
+    if allow_from_file:
+        file_path = Path(value)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"Secret file not found: {file_path}")
+        return file_path.read_bytes()
+
+    raise ValueError(
+        "Plain secret values are not allowed; use base64:, hex: or a file path"
+    )
+

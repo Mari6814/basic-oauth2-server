@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from jws_algorithms import SymmetricAlgorithm
@@ -34,6 +35,16 @@ from basic_oauth2_server.exceptions import InvalidGrantException
 from basic_oauth2_server.jwt import Algorithm, create_access_token, get_algorithm
 
 logger = logging.getLogger(__name__)
+
+
+def _token_hash(value: str) -> str:
+    """Hash bearer tokens before persisting them."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    """Treat naive SQLite datetimes as UTC."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 class Base(DeclarativeBase):
@@ -67,8 +78,7 @@ class Client(TimestampMixin, Base):
     # The unique client identifier (public). This is the "username" for a client itself (not the user).
     client_id: Mapped[str] = mapped_column(String(255), primary_key=True, unique=True)
     # HMAC-SHA256 (keyed with APP_KEY) of the client secret. The "password" used to obtain access tokens.
-    # All clients must have a secret. Public clients are not supported by design.
-    # TODO: `set_secret` sets the value as hex, maybe there's a better way to store and retrieve this value other than as string with documentation?
+    # NULL for public clients (PKCE only).
     client_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Algorithm used to sign JWTs for this client (HS256, RS256, EdDSA, etc.).
     # The client chooses based on their verification capabilities.
@@ -87,6 +97,11 @@ class Client(TimestampMixin, Base):
     )
     # Comma-separated list of authorized redirect URIs for the authorization code flow.
     redirect_uris: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @property
+    def is_public(self) -> bool:
+        """Whether this is a public client (no client secret, PKCE only)."""
+        return self.client_secret is None
 
     def verify_client_secret(self, user_secret: str | bytes) -> bool:
         """Verify that the provided secret matches the stored HMAC hash.
@@ -226,6 +241,8 @@ class RefreshToken(Base):
     )
     scope: Mapped[str | None] = mapped_column(Text, nullable=True)
     audience: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Rotation family: reusing a consumed token revokes the whole family.
+    family_id: Mapped[str] = mapped_column(String(64), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -234,10 +251,14 @@ class RefreshToken(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 Index("ix_refresh_tokens_client_id", RefreshToken.client_id)
 Index("ix_refresh_tokens_user_id", RefreshToken.user_id)
+Index("ix_refresh_tokens_family_id", RefreshToken.family_id)
 
 
 class DbSession:
@@ -307,6 +328,12 @@ class ClientRepository:
             audiences=",".join(audiences) if audiences else None,
             redirect_uris=",".join(redirect_uris) if redirect_uris else None,
         )
+        if not client_id.strip():
+            raise ValueError("client_id must not be empty")
+        if client_secret is not None and not client_secret:
+            raise ValueError("client secret must not be empty")
+        if signing_secret is not None and not signing_secret:
+            raise ValueError("signing secret must not be empty")
         if client_secret is not None:
             client.set_secret(client_secret)
         if signing_secret is not None:
@@ -355,6 +382,10 @@ class UserRepository:
 
     def create(self, username: str, password: str) -> User:
         """Create and persist a user."""
+        if not username.strip():
+            raise ValueError("username must not be empty")
+        if not password:
+            raise ValueError("password must not be empty")
         user = User(username=username, password_hash="")
         user.set_password(password)
         self._db._session.add(user)
@@ -431,7 +462,7 @@ class TokenRepository:
         code = secrets.token_urlsafe(48)
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
         auth_code = AuthorizationCode(
-            code=code,
+            code=_token_hash(code),
             client_id=client_id,
             user_id=user_id,
             redirect_uri=redirect_uri,
@@ -457,11 +488,12 @@ class TokenRepository:
 
     def consume_authorization_code(self, code: str) -> AuthorizationCode | None:
         """Atomically mark an authorization code as used and return it."""
+        stored_code = _token_hash(code)
         now = datetime.now(timezone.utc)
         returned_code = self._db._session.execute(
             update(AuthorizationCode)
             .where(
-                AuthorizationCode.code == code,
+                AuthorizationCode.code == stored_code,
                 AuthorizationCode.used == False,  # noqa: E712
                 AuthorizationCode.expires_at > now,
             )
@@ -477,7 +509,7 @@ class TokenRepository:
 
     def get_authorization_code(self, code: str) -> AuthorizationCode | None:
         """Retrieve an authorization code by value."""
-        return self._db._session.get(AuthorizationCode, code)
+        return self._db._session.get(AuthorizationCode, _token_hash(code))
 
     def prune_authorization_codes(self) -> int:
         """Delete used or expired authorization code rows. Returns the number deleted."""
@@ -495,54 +527,53 @@ class TokenRepository:
         return int(deleted_count or 0)
 
     def consume_refresh_token(self, token: str) -> RefreshToken | None:
-        """Atomically retrieve and delete a refresh token if still valid.
+        """Consume a refresh token, rotating it.
 
-        TODO: Consider requiring client_id here as an extra binding check.
-
-        Returns the deleted row when the token exists and has not expired,
-        otherwise None.
+        Reusing an already consumed token is treated as theft and revokes the
+        whole rotation family. Returns the consumed row on success.
         """
+        stored_token = _token_hash(token)
         now = datetime.now(timezone.utc)
-        deleted_token_row = (
-            self._db._session.execute(
-                delete(RefreshToken)
-                .where(
-                    RefreshToken.token == token,
-                    RefreshToken.expires_at > now,
-                )
-                .returning(
-                    RefreshToken.token,
-                    RefreshToken.client_id,
-                    RefreshToken.user_id,
-                    RefreshToken.scope,
-                    RefreshToken.audience,
-                    RefreshToken.expires_at,
-                    RefreshToken.created_at,
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        self._db._session.commit()
-        if deleted_token_row is None:
-            logger.debug("Refresh token not found or expired: %.8s...", token)
+        row = self._db._session.get(RefreshToken, stored_token)
+        if row is None:
+            logger.debug("Refresh token not found: %.8s...", token)
             return None
+        if _ensure_utc(row.expires_at) <= now:
+            self._db._session.delete(row)
+            self._db._session.commit()
+            return None
+        if row.consumed_at is not None:
+            logger.warning("Refresh token reuse detected, revoking family %s", row.family_id)
+            self._db._session.execute(
+                delete(RefreshToken).where(RefreshToken.family_id == row.family_id)
+            )
+            self._db._session.commit()
+            return None
+        row.consumed_at = now
+        self._db._session.commit()
+        self._db._session.refresh(row)
         logger.info(
             "Refresh token consumed for client=%s user=%s",
-            deleted_token_row["client_id"],
-            deleted_token_row["user_id"],
+            row.client_id,
+            row.user_id,
         )
-        return RefreshToken(**deleted_token_row)
+        return row
 
     def delete_refresh_token(self, token: str) -> bool:
         """Delete a refresh token by value. Returns True if deleted, False if not found."""
-        refresh_token = self._db._session.get(RefreshToken, token)
+        stored_token = _token_hash(token)
+        refresh_token = self._db._session.get(RefreshToken, stored_token)
         if refresh_token is None:
             return False
         self._db._session.delete(refresh_token)
         self._db._session.commit()
         logger.info("Refresh token deleted: %.8s...", token)
         return True
+
+    def refresh_token_client(self, token: str) -> str | None:
+        """Return the client that owns a refresh token without consuming it."""
+        row = self._db._session.get(RefreshToken, _token_hash(token))
+        return row.client_id if row is not None else None
 
     def prune_refresh_tokens(self) -> int:
         """Delete expired refresh token rows. Returns the number deleted."""
@@ -613,11 +644,13 @@ class TokenRepository:
         user_id: str,
         scopes: list[str] | None,
         audience: str | list[str] | None,
+        family_id: str | None = None,
     ) -> str:
         """Persist and return a new opaque refresh token.
 
-        The token is a random URL-safe string, not a JWT. It is bound to the
-        client and user and expires after config.refresh_token_expires_in seconds.
+        The token is a random URL-safe string, not a JWT. Only its SHA-256 hash
+        is stored. It is bound to the client and user and expires after
+        config.refresh_token_expires_in seconds.
         """
         token = secrets.token_urlsafe(48)
         expires_at = datetime.now(timezone.utc) + timedelta(
@@ -625,11 +658,12 @@ class TokenRepository:
         )
         self._db._session.add(
             RefreshToken(
-                token=token,
+                token=_token_hash(token),
                 client_id=client.client_id,
                 user_id=user_id,
                 scope=" ".join(scopes) if scopes else None,
                 audience=" ".join(audience) if isinstance(audience, list) else audience,
+                family_id=family_id or str(uuid.uuid4()),
                 expires_at=expires_at,
             )
         )

@@ -1,5 +1,7 @@
 """HTTP middleware for OAuth server."""
 
+import time
+
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -25,9 +27,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         app: ASGIApp,
         rate_limiter: RateLimiter | None = None,
         trust_proxy: bool = False,
+        requests_per_minute: int | None = None,
     ) -> None:
         super().__init__(app)
-        self._limiter = rate_limiter or RateLimiter()
+        self._limiter = rate_limiter or RateLimiter(
+            requests_per_minute if requests_per_minute is not None else 20
+        )
         self._trust_proxy = trust_proxy
 
     async def dispatch(self, request: Request, call_next) -> Response:
@@ -42,6 +47,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 else (request.client.host if request.client else "unknown")
             )
             if self._limiter.is_rate_limited(client_ip):
+                reset = self._limiter.get_reset_time(client_ip)
+                retry_after = max(0, reset - int(time.time()))
                 return JSONResponse(
                     status_code=429,
                     content={
@@ -49,7 +56,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                         "error_description": "Too many requests. Please try again later.",
                     },
                     headers={
-                        "Retry-After": str(self._limiter.get_reset_time(client_ip))
+                        "Retry-After": str(retry_after),
+                        "X-RateLimit-Limit": str(self._limiter.requests_per_minute),
+                        "X-RateLimit-Remaining": "0",
+                        "X-RateLimit-Reset": str(reset),
                     },
                 )
             # Add rate limit headers to response

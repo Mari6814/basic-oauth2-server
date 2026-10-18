@@ -1,6 +1,7 @@
 """Tests for repository-based token issuance helpers."""
 
 import base64
+import hashlib
 import json
 import os
 from collections.abc import Generator
@@ -93,7 +94,7 @@ def test_access_token_asymmetric(db_path: str) -> None:
             db,
             ServerConfig(
                 db_path=db_path,
-                rsa_private_key=f"@{KEYS_DIR / 'rsa-private.pem'}",
+                rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
                 rsa_key_id="kid123",
             ),
         ).issue_access_token(
@@ -182,7 +183,9 @@ def test_create_refresh_token_for_client_persists_token(db_path: str) -> None:
             scopes=["read", "write"],
             audience="https://api.example.com",
         )
-        persisted = db._session.get(RefreshToken, token)
+        persisted = db._session.get(
+            RefreshToken, hashlib.sha256(token.encode()).hexdigest()
+        )
 
     assert isinstance(token, str)
     assert "." not in token

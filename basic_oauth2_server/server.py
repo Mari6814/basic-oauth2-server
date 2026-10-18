@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from jws_algorithms import SymmetricAlgorithm
 
-from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.config import AdminConfig, ServerConfig
 from basic_oauth2_server.db import (
     Client,
     ClientRepository,
@@ -53,7 +53,50 @@ logger = logging.getLogger(__name__)
 # TODO: Properly document why this is being used (optional client credentials as they can be provided otherwise as well?)
 token_security = HTTPBasic(auto_error=False)
 # TODO: Docmuent contrast to above one: These were the required client credentials? But what about required username/password for authentication? They should have explicit different HTTPBasic objects.
-authorize_security = HTTPBasic(auto_error=True, realm="OAuth Authorization")
+authorize_security = HTTPBasic(auto_error=False, realm="OAuth Authorization")
+
+
+def _parse_prompts(prompt: str | None) -> list[str]:
+    """Parse and validate the OIDC `prompt` query parameter."""
+    values = (prompt or "").lower().split()
+    for value in values:
+        if value not in {"none", "login", "consent", "select_account"}:
+            raise InvalidRequestException(f"unsupported prompt value: {value}")
+    if "none" in values and len(values) > 1:
+        raise InvalidRequestException("prompt=none cannot be combined with other values")
+    return values
+
+
+def _validate_code_challenge(code_challenge: str) -> None:
+    valid = 43 <= len(code_challenge) <= 128 and all(
+        character.isalnum() or character in "-._~" for character in code_challenge
+    )
+    if not valid:
+        raise InvalidRequestException(
+            "code_challenge must be 43-128 characters using only unreserved characters"
+        )
+
+
+def _login_required_redirect(
+    client_repo: ClientRepository,
+    client_id: str | None,
+    redirect_uri: str | None,
+    state: str | None,
+):
+    """Build a login_required redirect, validating the redirect target first."""
+    if client_id is None:
+        return HTTPException(status_code=400, detail="Missing client_id")
+    if redirect_uri is None:
+        return HTTPException(status_code=400, detail="Missing redirect_uri")
+    client = client_repo.get(client_id)
+    if client is None or redirect_uri not in client.get_redirect_uris_list():
+        return HTTPException(status_code=400, detail="Invalid client or redirect_uri")
+    return AuthorizationRedirectException(
+        redirect_uri=redirect_uri,
+        error="login_required",
+        description="User authentication is required",
+        state=state,
+    )
 
 
 def get_db() -> Generator[DbSession, None, None]:
@@ -98,7 +141,11 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.state.config = config
 
     app.add_middleware(TokenCacheControlMiddleware)
-    app.add_middleware(RateLimitMiddleware, trust_proxy=config.trust_proxy)
+    app.add_middleware(
+        RateLimitMiddleware,
+        trust_proxy=config.trust_proxy,
+        requests_per_minute=config.rate_limit_per_minute,
+    )
     init_db(config.db_path)
     jwks_document = build_jwks(config)
     well_known_document = {
@@ -171,6 +218,11 @@ def create_app(config: ServerConfig) -> FastAPI:
         """Serve the JSON Web Key Set for configured asymmetric keys."""
         return JSONResponse(content=jwks_document)
 
+    @app.get("/health")
+    async def health_endpoint() -> JSONResponse:
+        """Liveness probe."""
+        return JSONResponse(content={"status": "ok"})
+
     @app.get("/.well-known/oauth-authorization-server")
     async def oauth_authorization_server_metadata_endpoint() -> JSONResponse:
         """Serve OAuth server metadata."""
@@ -178,29 +230,61 @@ def create_app(config: ServerConfig) -> FastAPI:
 
     @app.get("/authorize")
     async def authorize_endpoint(
-        response_type: Annotated[str, Query()],
-        client_id: Annotated[str, Query()],
-        redirect_uri: Annotated[str, Query()],
-        code_challenge: Annotated[str, Query()],
-        state: Annotated[str, Query()],
-        user: Annotated[HTTPBasicCredentials, Depends(authorize_security)],
+        user: Annotated[HTTPBasicCredentials | None, Depends(authorize_security)],
         app_config: ConfigDep,
         user_repo: UserRepo,
         client_repo: ClientRepo,
+        response_type: Annotated[str | None, Query()] = None,
+        client_id: Annotated[str | None, Query()] = None,
+        redirect_uri: Annotated[str | None, Query()] = None,
+        code_challenge: Annotated[str | None, Query()] = None,
+        state: Annotated[str | None, Query()] = None,
         code_challenge_method: Annotated[str, Query()] = "S256",
         scope: Annotated[str | None, Query()] = None,
         audience: Annotated[str | None, Query()] = None,
+        prompt: Annotated[str | None, Query()] = None,
     ) -> JSONResponse:
         """Validate an authorization request and return consent payload."""
+        prompts = _parse_prompts(prompt)
+        if response_type is None:
+            raise InvalidRequestException("Missing response_type")
         if response_type != "code":
-            raise InvalidRequestException("Unsupported response_type")
+            raise InvalidRequestException(
+                "Unsupported response_type (only 'code' is supported; the implicit flow is disabled)"
+            )
+        if client_id is None:
+            raise InvalidRequestException("Missing client_id")
+        if redirect_uri is None:
+            raise InvalidRequestException("Missing redirect_uri")
+        if code_challenge is None:
+            raise InvalidRequestException("Missing code_challenge (PKCE is required)")
+        _validate_code_challenge(code_challenge)
 
-        db_user = user_repo.get(user.username)
-        if db_user is None or not db_user.verify_password(user.password):
+        challenge = 'Basic realm="OAuth Authorization"'
+        if "login" in prompts or "select_account" in prompts:
+            challenge += ", stale=true"
+
+        if user is None:
+            if "none" in prompts:
+                raise _login_required_redirect(
+                    client_repo, client_id, redirect_uri, state
+                )
             raise HTTPException(
                 status_code=401,
                 detail="Invalid credentials",
-                headers={"WWW-Authenticate": 'Basic realm="OAuth Authorization"'},
+                headers={"WWW-Authenticate": challenge},
+            )
+
+        db_user = user_repo.get(user.username)
+        if db_user is None or not db_user.verify_password(user.password):
+            if "none" in prompts:
+                raise _login_required_redirect(
+                    client_repo, client_id, redirect_uri, state
+                )
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid credentials",
+                headers={"WWW-Authenticate": challenge},
             )
 
         consent_data = handle_authorize(
@@ -219,19 +303,30 @@ def create_app(config: ServerConfig) -> FastAPI:
             content={
                 **consent_data,
                 "confirm_url": f"{app_config.app_url}/authorize/confirm",
-            }
+            },
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.post("/authorize/confirm")
     async def authorize_confirm(
-        token: Annotated[str, Form()],
-        user: Annotated[HTTPBasicCredentials, Depends(authorize_security)],
+        user: Annotated[HTTPBasicCredentials | None, Depends(authorize_security)],
         app_config: ConfigDep,
         user_repo: UserRepo,
         token_repo: TokenRepo,
+        token: Annotated[str | None, Form()] = None,
+        consent_token: Annotated[str | None, Form()] = None,
     ) -> RedirectResponse:
         """Create an authorization code from a consent token."""
-        claims = verify_consent_token(token, config=app_config)
+        if user is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid credentials",
+                headers={"WWW-Authenticate": 'Basic realm="OAuth Authorization"'},
+            )
+        token_value = token or consent_token
+        if not token_value:
+            raise InvalidRequestException("Missing consent token")
+        claims = verify_consent_token(token_value, config=app_config)
 
         db_user = user_repo.get(user.username)
         if db_user is None or not db_user.verify_password(user.password):
@@ -294,10 +389,8 @@ def create_app(config: ServerConfig) -> FastAPI:
         effective_client_secret = (
             client_credentials.password if client_credentials else client_secret
         )
-        if not effective_client_id or not effective_client_secret:
-            raise InvalidClientException(
-                "Client authentication failed: missing credentials"
-            )
+        if not effective_client_id:
+            raise InvalidClientException("Client authentication failed: missing client_id")
 
         match grant_type:
             case "client_credentials":
@@ -343,7 +436,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         ] = None,
     ) -> JSONResponse:
         """Inspect the token to return its claims and status."""
-        _authenticate_client(
+        client = _authenticate_client(
             client_id=client_id,
             client_secret=client_secret,
             client_credentials=client_credentials,
@@ -353,6 +446,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             config=app_config,
             token=token,
             client_repo=client_repo,
+            authenticated_client_id=client.client_id,
         )
         if claims is None:
             return JSONResponse(content={"active": False})
@@ -371,7 +465,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         ] = None,
     ) -> JSONResponse:
         """Revoke a refresh token."""
-        _authenticate_client(
+        client = _authenticate_client(
             client_id=client_id,
             client_secret=client_secret,
             client_credentials=client_credentials,
@@ -384,7 +478,8 @@ def create_app(config: ServerConfig) -> FastAPI:
                 400,
             )
 
-        token_repo.delete_refresh_token(token)
+        if token_repo.refresh_token_client(token) == client.client_id:
+            token_repo.delete_refresh_token(token)
         return JSONResponse(content={})
 
     return app
@@ -400,11 +495,27 @@ def _render_oauth_error(
     )
 
 
-def run_server(config: ServerConfig) -> None:  # pragma: no cover
-    """Run the OAuth server with the given configuration."""
+def run_server(
+    config: ServerConfig, admin_config: AdminConfig | None = None
+) -> None:  # pragma: no cover
+    """Run the OAuth server, optionally with the admin dashboard alongside it."""
+    import threading
+
     import uvicorn
 
     app = create_app(config)
+    if admin_config is not None:
+        from basic_oauth2_server.admin import create_admin_app
+
+        admin_app = create_admin_app(admin_config)
+
+        def serve_admin() -> None:
+            uvicorn.run(
+                admin_app, host=admin_config.host, port=admin_config.port
+            )
+
+        threading.Thread(target=serve_admin, daemon=True).start()
+
     uvicorn.run(app, host=config.host, port=config.port)
 
 
@@ -421,13 +532,17 @@ def _authenticate_client(
     effective_client_secret = (
         client_credentials.password if client_credentials else client_secret
     )
-    if not effective_client_id or not effective_client_secret:
-        raise InvalidClientException(
-            "Client authentication failed: missing credentials"
-        )
+    if not effective_client_id:
+        raise InvalidClientException("Client authentication failed: missing client_id")
 
     client = client_repo.get(effective_client_id)
-    if client is None or not client.verify_client_secret(effective_client_secret):
+    if client is None:
+        raise InvalidClientException("Client authentication failed")
+    if client.is_public:
+        return client
+    if not effective_client_secret or not client.verify_client_secret(
+        effective_client_secret
+    ):
         raise InvalidClientException("Client authentication failed")
     return client
 
@@ -436,6 +551,7 @@ def _get_active_token_claims(
     config: ServerConfig,
     token: str,
     client_repo: ClientRepository,
+    authenticated_client_id: str,
 ) -> dict[str, Any] | None:
     """Return verified claims for an active token, or None when inactive."""
     decoded_token = decode_jwt_without_verification(token)
@@ -446,6 +562,8 @@ def _get_active_token_claims(
     algorithm_name = header.get("alg")
     token_client_id = claims.get("client_id")
     if not isinstance(algorithm_name, str) or not isinstance(token_client_id, str):
+        return None
+    if token_client_id != authenticated_client_id:
         return None
 
     client = client_repo.get(token_client_id)

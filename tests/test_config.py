@@ -19,16 +19,20 @@ from basic_oauth2_server.config import (
 class TestLoadPrivateKey:
     """Tests for ServerConfig.load_private_key."""
 
+    @staticmethod
+    def _inline(data: bytes) -> str:
+        return "base64:" + base64.b64encode(data).decode()
+
     def test_rsa_key_from_string(self) -> None:
         """RSA key loaded from inline string."""
-        config = ServerConfig(rsa_private_key="rsa-key-data")
+        config = ServerConfig(rsa_private_key=TestLoadPrivateKey._inline(b"rsa-key-data"))
         key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
         assert key == b"rsa-key-data"
         assert kid is None
 
     def test_rsa_key_shared_across_rsa_algorithms(self) -> None:
         """All RSA-based algorithms use the same rsa_private_key."""
-        config = ServerConfig(rsa_private_key="rsa-key-data")
+        config = ServerConfig(rsa_private_key=TestLoadPrivateKey._inline(b"rsa-key-data"))
         for alg in (
             AsymmetricAlgorithm.RS256,
             AsymmetricAlgorithm.RS384,
@@ -42,25 +46,25 @@ class TestLoadPrivateKey:
             assert kid is None
 
     def test_ec_p256_key(self) -> None:
-        config = ServerConfig(ec_p256_private_key="ec256-key")
+        config = ServerConfig(ec_p256_private_key=TestLoadPrivateKey._inline(b"ec256-key"))
         key, kid = config.load_private_key(AsymmetricAlgorithm.ES256)
         assert key == b"ec256-key"
         assert kid is None
 
     def test_ec_p384_key(self) -> None:
-        config = ServerConfig(ec_p384_private_key="ec384-key")
+        config = ServerConfig(ec_p384_private_key=TestLoadPrivateKey._inline(b"ec384-key"))
         key, kid = config.load_private_key(AsymmetricAlgorithm.ES384)
         assert key == b"ec384-key"
         assert kid is None
 
     def test_ec_p521_key(self) -> None:
-        config = ServerConfig(ec_p521_private_key="ec521-key")
+        config = ServerConfig(ec_p521_private_key=TestLoadPrivateKey._inline(b"ec521-key"))
         key, kid = config.load_private_key(AsymmetricAlgorithm.ES512)
         assert key == b"ec521-key"
         assert kid is None
 
     def test_eddsa_key(self) -> None:
-        config = ServerConfig(eddsa_private_key="eddsa-key")
+        config = ServerConfig(eddsa_private_key=TestLoadPrivateKey._inline(b"eddsa-key"))
         key, kid = config.load_private_key(AsymmetricAlgorithm.EdDSA)
         assert key == b"eddsa-key"
         assert kid is None
@@ -72,17 +76,17 @@ class TestLoadPrivateKey:
             config.load_private_key(AsymmetricAlgorithm.RS256)
 
     def test_key_from_file(self, tmp_path: Path) -> None:
-        """Load key from a file using the @ prefix."""
+        """Load key from a plain file path."""
         key_file = tmp_path / "rsa.pem"
         key_file.write_bytes(b"file-rsa-key-content")
-        config = ServerConfig(rsa_private_key=f"@{key_file}")
+        config = ServerConfig(rsa_private_key=str(key_file))
         key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
         assert key == b"file-rsa-key-content"
         assert kid is None
 
     def test_key_from_file_not_found(self, tmp_path: Path) -> None:
         """Raise FileNotFoundError when referenced file doesn't exist."""
-        config = ServerConfig(rsa_private_key=f"@{tmp_path / 'missing.pem'}")
+        config = ServerConfig(rsa_private_key=str(tmp_path / "missing.pem"))
         with pytest.raises(FileNotFoundError):
             config.load_private_key(AsymmetricAlgorithm.RS256)
 
@@ -104,7 +108,7 @@ class TestLoadPrivateKey:
         """Repeated calls return the same cached object."""
         key_file = tmp_path / "key.pem"
         key_file.write_bytes(b"cached-key")
-        config = ServerConfig(rsa_private_key=f"@{key_file}")
+        config = ServerConfig(rsa_private_key=str(key_file))
         first, kid1 = config.load_private_key(AsymmetricAlgorithm.RS256)
         # Delete the file — cached result should still be returned
         key_file.unlink()
@@ -115,15 +119,15 @@ class TestLoadPrivateKey:
     def test_returns_key_id(self) -> None:
         """Returns the correct key id for each algorithm family."""
         config = ServerConfig(
-            rsa_private_key="rsa-key-data",
+            rsa_private_key=TestLoadPrivateKey._inline(b"rsa-key-data"),
             rsa_key_id="rsa-kid",
-            ec_p256_private_key="ec256-key",
+            ec_p256_private_key=TestLoadPrivateKey._inline(b"ec256-key"),
             ec_p256_key_id="ec256-kid",
-            ec_p384_private_key="ec384-key",
+            ec_p384_private_key=TestLoadPrivateKey._inline(b"ec384-key"),
             ec_p384_key_id="ec384-kid",
-            ec_p521_private_key="ec521-key",
+            ec_p521_private_key=TestLoadPrivateKey._inline(b"ec521-key"),
             ec_p521_key_id="ec521-kid",
-            eddsa_private_key="eddsa-key",
+            eddsa_private_key=TestLoadPrivateKey._inline(b"eddsa-key"),
             eddsa_key_id="eddsa-kid",
         )
         key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
@@ -165,9 +169,9 @@ class TestServerConfigFromEnv:
         ):
             monkeypatch.delenv(var, raising=False)
         config = ServerConfig.from_env()
-        assert config.host == "localhost"
+        assert config.host == "127.0.0.1"
         assert config.port == 8080
-        assert config.db_path == "./oauth.db"
+        assert config.db_path == ""
         assert config.app_url == "http://localhost:8080"
         assert config.token_expires_in == 3600
 
@@ -227,9 +231,9 @@ class TestAdminConfigFromEnv:
         for var in ("APP_URL", "OAUTH_ADMIN_HOST", "OAUTH_ADMIN_PORT", "OAUTH_DB_PATH"):
             monkeypatch.delenv(var, raising=False)
         config = AdminConfig.from_env()
-        assert config.host == "localhost"
+        assert config.host == "127.0.0.1"
         assert config.port == 8081
-        assert config.db_path == "./oauth.db"
+        assert config.db_path == ""
         assert config.app_url == "http://localhost:8080"
 
     def test_reads_env_vars(self, monkeypatch: MonkeyPatch) -> None:
@@ -260,9 +264,13 @@ class TestEnsureAppKey:
         assert os.environ["APP_KEY"] == "existing-key"
 
     def test_generates_and_prints_key_when_absent(
-        self, monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self,
+        monkeypatch: MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Path,
     ) -> None:
         monkeypatch.delenv("APP_KEY", raising=False)
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
         ensure_app_key()
         key = os.environ.get("APP_KEY")
         assert key is not None
@@ -270,6 +278,15 @@ class TestEnsureAppKey:
         captured = capsys.readouterr()
         assert f"APP_KEY={key}" in captured.out
         assert "WARNING" in captured.err
+        key_file = tmp_path / "basic-oauth2-server" / "app.key"
+        assert key_file.read_text() == key
+        assert key_file.stat().st_mode & 0o777 == 0o600
+
+        # A second call reuses the persisted key without printing again.
+        monkeypatch.delenv("APP_KEY")
+        ensure_app_key()
+        assert os.environ["APP_KEY"] == key
+        assert capsys.readouterr().out == ""
 
 
 class TestGetAppKey:

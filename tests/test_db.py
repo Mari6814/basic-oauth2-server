@@ -282,17 +282,18 @@ class TestAuthorizationCodeTimestamps:
         record = get_authorization_code(code)
         assert record is not None
         original_updated_at = record.updated_at
+        stored_code = hashlib.sha256(code.encode()).hexdigest()
 
         time.sleep(0.01)
 
         with get_session() as session:
-            auth_code = session.get(AuthorizationCode, code)
+            auth_code = session.get(AuthorizationCode, stored_code)
             assert auth_code is not None
             auth_code.used = True
             session.commit()
 
         with get_session() as session:
-            updated = session.get(AuthorizationCode, code)
+            updated = session.get(AuthorizationCode, stored_code)
             assert updated is not None
             assert updated.updated_at >= original_updated_at
 
@@ -630,3 +631,31 @@ class TestClientSecretAndSigningSecret:
         expected = f"sha256:{hashlib.sha256(signing_secret).hexdigest()}"
 
         assert fingerprint == expected
+
+
+def test_refresh_token_reuse_revokes_family(db_path: str) -> None:
+    """Reusing a consumed refresh token deletes the whole rotation family."""
+    with database.connect() as db:
+        client = ClientRepository(db).create(
+            client_id="family-client",
+            client_secret=b"secret",
+            algorithm=SymmetricAlgorithm.HS256,
+            signing_secret=b"family-signing-secret-1234567890",
+        )
+        UserRepository(db).create("family-user", "pw")
+        repo = TokenRepository(db, ServerConfig(db_path=db_path))
+        first = repo.issue_refresh_token(
+            client=client, user_id="family-user", scopes=None, audience=None
+        )
+        consumed = repo.consume_refresh_token(first)
+        assert consumed is not None
+        second = repo.issue_refresh_token(
+            client=client,
+            user_id="family-user",
+            scopes=None,
+            audience=None,
+            family_id=consumed.family_id,
+        )
+
+        assert repo.consume_refresh_token(first) is None
+        assert repo.consume_refresh_token(second) is None

@@ -173,9 +173,29 @@ def handle_authorize_confirm(
     return redirect_url
 
 
+def _authenticate_client(
+    client_repo: ClientRepository,
+    client_id: str,
+    client_secret: str | None,
+    *,
+    allow_public: bool,
+):
+    """Authenticate a client, optionally allowing public (PKCE-only) clients."""
+    client = client_repo.get(client_id)
+    if client is None:
+        raise InvalidClientException("Client authentication failed")
+    if client.is_public:
+        if not allow_public:
+            raise InvalidClientException("Public clients cannot use this grant type")
+        return client
+    if not client_secret or not client.verify_client_secret(client_secret):
+        raise InvalidClientException("Client authentication failed")
+    return client
+
+
 def handle_authorization_code(
     client_id: str,
-    client_secret: str,
+    client_secret: str | None,
     code: str | None,
     redirect_uri: str | None,
     code_verifier: str | None,
@@ -209,11 +229,9 @@ def handle_authorization_code(
     if not code_verifier:
         raise InvalidRequestException("Missing PKCE code_verifier")
 
-    client = client_repo.get(client_id)
-    if client is None:
-        raise InvalidClientException("Client not found")
-    if not client.verify_client_secret(client_secret):
-        raise InvalidClientException("Client authentication failed")
+    client = _authenticate_client(
+        client_repo, client_id, client_secret, allow_public=True
+    )
 
     auth_code = token_repo.consume_authorization_code(code)
     if auth_code is None:
@@ -262,7 +280,7 @@ def handle_authorization_code(
 
 def handle_refresh_token(
     client_id: str,
-    client_secret: str,
+    client_secret: str | None,
     refresh_token: str | None,
     client_repo: ClientRepository,
     token_repo: TokenRepository,
@@ -294,12 +312,13 @@ def handle_refresh_token(
     if not refresh_token:
         raise InvalidRequestException("Missing refresh_token")
 
-    client = client_repo.get(client_id)
-    if client is None:
-        raise InvalidClientException("Client not found")
-    if not client.verify_client_secret(client_secret):
-        raise InvalidClientException("Client authentication failed")
+    client = _authenticate_client(
+        client_repo, client_id, client_secret, allow_public=True
+    )
 
+    # Check ownership before consuming so another client cannot destroy it.
+    if token_repo.refresh_token_client(refresh_token) != client_id:
+        raise InvalidGrantException("Invalid or expired refresh token")
     persisted_refresh_token = token_repo.consume_refresh_token(refresh_token)
     if persisted_refresh_token is None:
         raise InvalidGrantException("Invalid or expired refresh token")
@@ -320,6 +339,7 @@ def handle_refresh_token(
         user_id=persisted_refresh_token.user_id,
         scopes=scopes,
         audience=persisted_refresh_token.audience,
+        family_id=persisted_refresh_token.family_id,
     )
 
     client_repo.touch_last_used(client_id)

@@ -2,6 +2,8 @@
 
 import os
 import secrets
+import base64
+import hashlib
 from collections.abc import Generator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -130,7 +132,16 @@ class TestClientsCreate:
         self, db: str, capsys: CaptureFixture[str]
     ) -> None:
         result = main(
-            ["--db", db, "clients", "create", "-i", "clientB", "-s", "mysecret"]
+            [
+                "--db",
+                db,
+                "clients",
+                "create",
+                "-i",
+                "clientB",
+                "-s",
+                "base64:" + base64.b64encode(b"mysecret").decode(),
+            ]
         )
         assert result == 0
         out = capsys.readouterr().out
@@ -388,8 +399,10 @@ class TestAuthCodesPrune:
         )
 
         with get_session() as session:
-            used = session.get(AuthorizationCode, used_code)
-            expired = session.get(AuthorizationCode, expired_code)
+            used = session.get(AuthorizationCode, hashlib.sha256(used_code.encode()).hexdigest())
+            expired = session.get(
+                AuthorizationCode, hashlib.sha256(expired_code.encode()).hexdigest()
+            )
             assert used is not None
             assert expired is not None
             used.used = True
@@ -404,9 +417,18 @@ class TestAuthCodesPrune:
         assert "Pruned 2 authorization code rows." in out
 
         with get_session() as session:
-            assert session.get(AuthorizationCode, used_code) is None
-            assert session.get(AuthorizationCode, expired_code) is None
-            assert session.get(AuthorizationCode, active_code) is not None
+            assert (
+                session.get(AuthorizationCode, hashlib.sha256(used_code.encode()).hexdigest())
+                is None
+            )
+            assert (
+                session.get(AuthorizationCode, hashlib.sha256(expired_code.encode()).hexdigest())
+                is None
+            )
+            assert (
+                session.get(AuthorizationCode, hashlib.sha256(active_code.encode()).hexdigest())
+                is not None
+            )
 
     def test_prune_with_no_matching_rows(
         self, db: str, capsys: CaptureFixture[str]
@@ -462,7 +484,7 @@ class TestServeCreateRootClient:
                     "serve",
                     "--create-default-client",
                     "--default-client-secret",
-                    "mysecret",
+                    "base64:" + base64.b64encode(b"mysecret").decode(),
                 ]
             )
         assert result == 0
@@ -548,7 +570,7 @@ class TestServeCreateRootClient:
         assert client is not None
         assert client.algorithm == "RS256"
 
-    def test_asymmetric_signing_key_loaded_from_file(
+    def test_asymmetric_signing_key_is_not_stored_on_client(
         self, db: str, tmp_path: Path, capsys: CaptureFixture[str]
     ) -> None:
         key_file = tmp_path / "fake.pem"
@@ -571,7 +593,8 @@ class TestServeCreateRootClient:
         assert result == 0
         client = get_client("default")
         assert client is not None
-        assert client.get_signing_secret() == key_file.read_bytes()
+        # The private key belongs to the server, not to the client record.
+        assert client.get_signing_secret() is None
 
     def test_with_custom_id_scopes_and_audiences(
         self, db: str, capsys: CaptureFixture[str]
@@ -710,3 +733,34 @@ class TestServeCreateRootUser:
         user = get_user("admin")
         assert user is not None
         assert user.verify_password("adminpass")
+
+
+def test_config_file_takes_precedence_over_environment(
+    db: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local config file wins over environment variables (CLI still wins)."""
+    config_root = tmp_path / "config"
+    config_dir = config_root / "basic-oauth2-server"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text(
+        "port = 4321\nhost = \"127.0.0.2\"\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_root))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("OAUTH_PORT", "1234")
+    monkeypatch.setenv("OAUTH_HOST", "127.0.0.3")
+
+    with patch("basic_oauth2_server.server.run_server") as run_server:
+        result = main(["--db", db, "serve"])
+
+    assert result == 0
+    config = run_server.call_args.args[0]
+    assert config.port == 4321
+    assert config.host == "127.0.0.2"
+
+    with patch("basic_oauth2_server.server.run_server") as run_server:
+        result = main(["--db", db, "serve", "--port", "5555"])
+
+    assert result == 0
+    assert run_server.call_args.args[0].port == 5555

@@ -322,6 +322,7 @@ def test_token_endpoint_invalid_audience(client_with_db: TestClient) -> None:
 
 
 # Test keys directory
+VALID_CHALLENGE = "a" * 43
 KEYS_DIR = Path(__file__).parent / "keys"
 
 
@@ -338,7 +339,7 @@ def client_with_rsa(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        rsa_private_key=f"@{KEYS_DIR / 'rsa-private.pem'}",
+        rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
     )
     app = create_app(config)
     return TestClient(app)
@@ -357,7 +358,7 @@ def client_with_es256(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        ec_p256_private_key=f"@{KEYS_DIR / 'es256-private.pem'}",
+        ec_p256_private_key=str(KEYS_DIR / 'es256-private.pem'),
     )
     app = create_app(config)
     return TestClient(app)
@@ -376,7 +377,7 @@ def client_with_es384(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        ec_p384_private_key=f"@{KEYS_DIR / 'es384-private.pem'}",
+        ec_p384_private_key=str(KEYS_DIR / 'es384-private.pem'),
     )
     app = create_app(config)
     return TestClient(app)
@@ -395,7 +396,7 @@ def client_with_es512(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        ec_p521_private_key=f"@{KEYS_DIR / 'es512-private.pem'}",
+        ec_p521_private_key=str(KEYS_DIR / 'es512-private.pem'),
     )
     app = create_app(config)
     return TestClient(app)
@@ -414,7 +415,7 @@ def client_with_eddsa(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        eddsa_private_key=f"@{KEYS_DIR / 'ed25519-private.pem'}",
+        eddsa_private_key=str(KEYS_DIR / 'ed25519-private.pem'),
     )
     app = create_app(config)
     return TestClient(app)
@@ -451,7 +452,7 @@ def client_with_ps256(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        rsa_private_key=f"@{KEYS_DIR / 'rsa-private.pem'}",
+        rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
     )
     app = create_app(config)
     return TestClient(app)
@@ -560,7 +561,7 @@ def client_with_key_id(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        rsa_private_key=f"@{KEYS_DIR / 'rsa-private.pem'}",
+        rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
         rsa_key_id="my-rsa-key-1",
     )
     app = create_app(config)
@@ -1264,7 +1265,8 @@ def test_authorize_confirm_rejects_invalid_token(client_with_db: TestClient) -> 
         headers=_basic_auth_header("testuser", "testpass"),
         follow_redirects=False,
     )
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
 
     # Invalid token
     response = client_with_db.post(
@@ -1284,7 +1286,7 @@ def test_authorize_requires_auth(client_with_db: TestClient) -> None:
             "response_type": "code",
             "client_id": "test-client",
             "redirect_uri": "http://localhost/callback",
-            "code_challenge": "test",
+            "code_challenge": VALID_CHALLENGE,
             "code_challenge_method": "S256",
             "state": "test-state",
         },
@@ -1566,7 +1568,7 @@ def test_authorize_invalid_client(client_with_db: TestClient) -> None:
             "response_type": "code",
             "client_id": "nonexistent",
             "redirect_uri": "http://localhost/callback",
-            "code_challenge": "test",
+            "code_challenge": VALID_CHALLENGE,
             "code_challenge_method": "S256",
             "state": "test-state",
         },
@@ -1584,7 +1586,7 @@ def test_authorize_invalid_scope(client_with_db: TestClient) -> None:
             "response_type": "code",
             "client_id": "test-client",
             "redirect_uri": "http://localhost/callback",
-            "code_challenge": "test",
+            "code_challenge": VALID_CHALLENGE,
             "code_challenge_method": "S256",
             "scope": "admin",
             "state": "test-state",
@@ -1612,7 +1614,7 @@ def test_authorize_invalid_audience_redirects(client_with_db: TestClient) -> Non
             "response_type": "code",
             "client_id": "test-client",
             "redirect_uri": "http://localhost/callback",
-            "code_challenge": "test",
+            "code_challenge": VALID_CHALLENGE,
             "code_challenge_method": "S256",
             "audience": "https://wrong.com",
             "state": "test-state",
@@ -1641,7 +1643,7 @@ def test_authorize_unsupported_pkce_method_rejected(client_with_db: TestClient) 
                 "response_type": "code",
                 "client_id": "test-client",
                 "redirect_uri": "http://localhost/callback",
-                "code_challenge": "dummychallenge",
+                "code_challenge": VALID_CHALLENGE,
                 "code_challenge_method": method,
                 "state": f"{method}-state",
             },
@@ -1673,7 +1675,7 @@ def test_authorize_redirect_uri_validation(temp_db: str) -> None:
             "response_type": "code",
             "client_id": "redirect-client",
             "redirect_uri": "https://example.com/callback",
-            "code_challenge": "test-challenge",
+            "code_challenge": VALID_CHALLENGE,
             "code_challenge_method": "S256",
             "state": "test-state",
         },
@@ -1687,7 +1689,7 @@ def test_authorize_redirect_uri_validation(temp_db: str) -> None:
             "response_type": "code",
             "client_id": "redirect-client",
             "redirect_uri": "https://evil.com/callback",
-            "code_challenge": "test-challenge",
+            "code_challenge": VALID_CHALLENGE,
             "code_challenge_method": "S256",
             "state": "test-state",
         },
@@ -1717,7 +1719,7 @@ def test_authorize_redirect_uri_no_restriction(temp_db: str) -> None:
             "response_type": "code",
             "client_id": "open-client",
             "redirect_uri": "https://any.example.com/callback",
-            "code_challenge": "test-challenge",
+            "code_challenge": VALID_CHALLENGE,
             "code_challenge_method": "S256",
             "state": "test-state",
         },
@@ -1760,7 +1762,7 @@ class TestAuthorizeBasicAuth:
                 "response_type": "code",
                 "client_id": "test-client",
                 "redirect_uri": "http://localhost/callback",
-                "code_challenge": "test",
+                "code_challenge": VALID_CHALLENGE,
                 "code_challenge_method": "S256",
                 "state": "s",
             },
@@ -1776,7 +1778,7 @@ class TestAuthorizeBasicAuth:
                 "response_type": "code",
                 "client_id": "test-client",
                 "redirect_uri": "http://localhost/callback",
-                "code_challenge": "test",
+                "code_challenge": VALID_CHALLENGE,
                 "code_challenge_method": "S256",
                 "state": "s",
             },
@@ -2023,7 +2025,7 @@ def test_authorize_unsupported_response_type(client_with_db: TestClient) -> None
             "response_type": "token",
             "client_id": "test-client",
             "redirect_uri": "http://localhost/callback",
-            "code_challenge": "abc123",
+            "code_challenge": VALID_CHALLENGE,
             "state": "xyz",
         },
         headers=_basic_auth_header("testuser", "testpass"),
@@ -2052,3 +2054,103 @@ def test_generic_exception_handler(
     )
     assert response.status_code == 500
     assert response.json()["error"] == "server_error"
+
+
+def _authorize_params(challenge: str, **extra: str) -> dict[str, str]:
+    params = {
+        "response_type": "code",
+        "client_id": "test-client",
+        "redirect_uri": "http://localhost/callback",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": "state-1",
+    }
+    params.update(extra)
+    return params
+
+
+def test_authorize_prompt_none_redirects(client_with_db: TestClient) -> None:
+    """prompt=none must not challenge and redirects login_required instead."""
+    _, challenge = _pkce_pair()
+    response = client_with_db.get(
+        "/authorize",
+        params=_authorize_params(challenge, prompt="none"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["error"] == ["login_required"]
+    assert query["state"] == ["state-1"]
+
+
+def test_authorize_prompt_login_challenges(client_with_db: TestClient) -> None:
+    """prompt=login requires credentials and marks the challenge stale."""
+    _, challenge = _pkce_pair()
+    response = client_with_db.get(
+        "/authorize",
+        params=_authorize_params(challenge, prompt="login"),
+    )
+    assert response.status_code == 401
+    assert "stale=true" in response.headers["www-authenticate"]
+
+
+def test_authorize_prompt_invalid(client_with_db: TestClient) -> None:
+    """Unknown prompt values are rejected."""
+    _, challenge = _pkce_pair()
+    response = client_with_db.get(
+        "/authorize",
+        params=_authorize_params(challenge, prompt="bogus"),
+        headers=_basic_auth_header("testuser", "testpass"),
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+
+
+def test_public_client_authorization_code_flow(client_with_db: TestClient) -> None:
+    """A public client (no secret) can exchange a PKCE code."""
+    create_client(
+        client_id="public-client",
+        client_secret=None,
+        algorithm=SymmetricAlgorithm.HS256,
+        signing_secret=b"public-signing-secret-1234567890",
+        scopes=["read"],
+        redirect_uris=["http://localhost/callback"],
+    )
+    verifier, challenge = _pkce_pair()
+    headers = _basic_auth_header("testuser", "testpass")
+    response = client_with_db.get(
+        "/authorize",
+        params={
+            "response_type": "code",
+            "client_id": "public-client",
+            "redirect_uri": "http://localhost/callback",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "public-state",
+            "scope": "read",
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    consent = response.json()["consent_token"]
+    response = client_with_db.post(
+        "/authorize/confirm",
+        data={"consent_token": consent},
+        headers=headers,
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    code = parse_qs(urlparse(response.headers["location"]).query)["code"][0]
+
+    response = client_with_db.post(
+        "/oauth2/token",
+        data={
+            "grant_type": "authorization_code",
+            "client_id": "public-client",
+            "code": code,
+            "redirect_uri": "http://localhost/callback",
+            "code_verifier": verifier,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["access_token"]

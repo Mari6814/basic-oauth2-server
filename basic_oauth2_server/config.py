@@ -4,12 +4,136 @@ import os
 import base64
 import secrets
 import sys
+import tomllib
+from pathlib import Path
 from urllib.parse import urlparse
 from typing import Self
 from dataclasses import dataclass
 from functools import cache
 from jws_algorithms import AsymmetricAlgorithm
 from .utils import decode_prefixed_utf8
+
+APP_NAME = "basic-oauth2-server"
+
+
+@dataclass(frozen=True)
+class AppPaths:
+    """XDG base directories used by the server."""
+
+    config_dir: Path
+    data_dir: Path
+    state_dir: Path
+
+    @classmethod
+    def discover(cls) -> Self:
+        """Resolve the directories from the environment."""
+        home = Path(os.environ["HOME"]) if os.environ.get("HOME") else None
+
+        def resolve(explicit: str, xdg: str, fallback: Path | None) -> Path:
+            if value := os.environ.get(explicit):
+                return Path(value)
+            base = Path(os.environ[xdg]) if os.environ.get(xdg) else fallback
+            if base is None:
+                return Path(".") / APP_NAME
+            return base / APP_NAME
+
+        return cls(
+            config_dir=resolve(
+                "OAUTH_CONFIG_DIR",
+                "XDG_CONFIG_HOME",
+                home / ".config" if home else None,
+            ),
+            data_dir=resolve(
+                "OAUTH_DATA_DIR",
+                "XDG_DATA_HOME",
+                home / ".local/share" if home else None,
+            ),
+            state_dir=resolve(
+                "OAUTH_STATE_DIR",
+                "XDG_STATE_HOME",
+                home / ".local/state" if home else None,
+            ),
+        )
+
+    def ensure_dirs(self) -> None:
+        """Create all directories with private permissions."""
+        for directory in (self.config_dir, self.data_dir, self.state_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+            os.chmod(directory, 0o700)
+
+    def db_path(self) -> Path:
+        """Default SQLite database path."""
+        return self.data_dir / "oauth.db"
+
+    def config_file(self) -> Path:
+        """Path of the optional TOML configuration file."""
+        return self.config_dir / "config.toml"
+
+    def app_key_file(self) -> Path:
+        """Path of the persisted generated APP_KEY."""
+        return self.state_dir / "app.key"
+
+
+@dataclass
+class FileConfig:
+    """Optional defaults loaded from the XDG configuration file."""
+
+    app_url: str | None = None
+    host: str | None = None
+    port: int | None = None
+    admin_host: str | None = None
+    admin_port: int | None = None
+    db_path: str | None = None
+    token_expires_in: int | None = None
+    refresh_token_expires_in: int | None = None
+    rate_limit_per_minute: int | None = None
+
+    _FIELDS = {
+        "app_url",
+        "host",
+        "port",
+        "admin_host",
+        "admin_port",
+        "db_path",
+        "token_expires_in",
+        "refresh_token_expires_in",
+        "rate_limit_per_minute",
+    }
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        """Load a configuration file, returning defaults when absent."""
+        if not path.exists():
+            return cls()
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+        unknown = set(data) - cls._FIELDS
+        if unknown:
+            raise ValueError(
+                f"Unknown configuration keys in {path}: {', '.join(sorted(unknown))}"
+            )
+        return cls(**data)
+
+    @classmethod
+    def write_default(cls, path: Path) -> None:
+        """Write a commented default configuration file."""
+        if path.exists():
+            raise FileExistsError(f"Configuration file already exists: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "# basic-oauth2-server configuration\n"
+            "# CLI flags > this file > environment variables > defaults.\n"
+            '# app_url = "http://localhost:8080"\n'
+            '# host = "127.0.0.1"\n'
+            "# port = 8080\n"
+            '# admin_host = "127.0.0.1"\n'
+            "# admin_port = 8081\n"
+            '# db_path = "/path/to/oauth.db"\n'
+            "# token_expires_in = 3600\n"
+            "# refresh_token_expires_in = 2592000\n"
+            "# rate_limit_per_minute = 20\n"
+        )
+        os.chmod(path, 0o600)
 
 
 def _validate_app_url(app_url: str) -> None:
@@ -54,6 +178,8 @@ class ServerConfig:
     # TODO: These types also don't clarify if seconds or what they are. Need NewTypes for this.
     token_expires_in: int = 3600
     refresh_token_expires_in: int = 2592000
+    # Requests per minute per IP on sensitive endpoints (0 disables).
+    rate_limit_per_minute: int = 20
 
     def __post_init__(self) -> None:
         """Validate fields that affect token claim correctness."""
@@ -109,9 +235,9 @@ class ServerConfig:
     def from_env(cls) -> Self:
         """Create configuration from environment variables."""
         return cls(
-            host=os.environ.get("OAUTH_HOST", "localhost"),
+            host=os.environ.get("OAUTH_HOST", "127.0.0.1"),
             port=int(os.environ.get("OAUTH_PORT", "8080")),
-            db_path=os.environ.get("OAUTH_DB_PATH", "./oauth.db"),
+            db_path=os.environ.get("OAUTH_DB_PATH", ""),
             trust_proxy=os.environ.get("OAUTH_TRUST_PROXY", "").lower()
             in ("1", "true", "yes"),
             app_url=os.environ.get("APP_URL", "http://localhost:8080"),
@@ -129,6 +255,9 @@ class ServerConfig:
             refresh_token_expires_in=int(
                 os.environ.get("OAUTH_REFRESH_TOKEN_EXPIRES_IN", "2592000")
             ),
+            rate_limit_per_minute=int(
+                os.environ.get("OAUTH_RATE_LIMIT_PER_MINUTE", "20")
+            ),
         )
 
 
@@ -137,9 +266,9 @@ class AdminConfig:
     """Configuration for the admin dashboard."""
 
     app_url: str = "http://localhost:8080"
-    host: str = "localhost"
+    host: str = "127.0.0.1"
     port: int = 8081
-    db_path: str = "./oauth.db"
+    db_path: str = ""
     auth_user: str | None = None
     auth_password: str | None = None
 
@@ -152,30 +281,39 @@ class AdminConfig:
         """Create configuration from environment variables."""
         return cls(
             app_url=os.environ.get("APP_URL", "http://localhost:8080"),
-            host=os.environ.get("OAUTH_ADMIN_HOST", "localhost"),
+            host=os.environ.get("OAUTH_ADMIN_HOST", "127.0.0.1"),
             port=int(os.environ.get("OAUTH_ADMIN_PORT", "8081")),
-            db_path=os.environ.get("OAUTH_DB_PATH", "./oauth.db"),
+            db_path=os.environ.get("OAUTH_DB_PATH", ""),
             auth_user=os.environ.get("OAUTH_ADMIN_AUTH_USER"),
             auth_password=os.environ.get("OAUTH_ADMIN_AUTH_PASSWORD"),
         )
 
 
-def ensure_app_key() -> None:
-    """Ensure APP_KEY is set, generating a random one if absent.
+def ensure_app_key(paths: AppPaths | None = None) -> None:
+    """Ensure APP_KEY is set, persisting a generated key in the XDG state dir.
 
-    If a key is generated, it will be printed to stdout and a warning will be printed to stderr.
+    Existing keys are reused across restarts. A newly generated key is printed
+    once to stdout and a warning is printed to stderr.
     """
     if os.environ.get("APP_KEY"):
-        return None
+        return
+    paths = paths or AppPaths.discover()
+    paths.ensure_dirs()
+    key_file = paths.app_key_file()
+    if key_file.exists():
+        os.environ["APP_KEY"] = key_file.read_text().strip()
+        return
+
     raw = secrets.token_bytes(32)
     b64 = base64.b64encode(raw).decode()
-    os.environ["APP_KEY"] = f"base64:{b64}"
-    print(f"APP_KEY=base64:{b64}")
+    key = f"base64:{b64}"
+    key_file.write_text(key)
+    os.chmod(key_file, 0o600)
+    os.environ["APP_KEY"] = key
+    print(f"APP_KEY={key}")
     print(
-        "WARNING: APP_KEY was not set. A temporary key has been generated for this "
-        "session. Add the line above to your environment (e.g. export APP_KEY=...) "
-        "or you will be unable to access the data created during this session after "
-        "it ends.",
+        "WARNING: APP_KEY was not set. A key was generated and stored in "
+        f"'{key_file}'. Export it to keep using the same key on other machines.",
         file=sys.stderr,
     )
 

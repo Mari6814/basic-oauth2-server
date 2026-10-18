@@ -27,9 +27,6 @@ classifiers = [
 license = "MIT"
 license-files = ["LICENSE"]
 
-[project.optional-dependencies]
-admin = ["gradio>=6.5.1"]
-
 [dependency-groups]
 dev = [
     "httpx>=0.28.0",
