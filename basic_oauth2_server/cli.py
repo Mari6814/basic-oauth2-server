@@ -81,12 +81,12 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument(
         "--db",
         default=None,
-        help="Path to SQLite database (default: XDG data directory)",
+        help="Path to SQLite database (default: XDG data directory) [env: OAUTH_DB_PATH]",
     )
     parser.add_argument(
         "--app-url",
         default=None,
-        help="Issuer URL for JWT 'iss' claim (e.g., https://auth.example.com)",
+        help="Issuer URL for JWT 'iss' claim (e.g., https://auth.example.com) [env: APP_URL]",
     )
     parser.add_argument(
         "--app-key",
@@ -102,45 +102,61 @@ def main(args: list[str] | None = None) -> int:
 
     # serve command
     serve_parser = subparsers.add_parser("serve", help="Start the OAuth server")
-    serve_parser.add_argument("--port", type=int, default=None, help="Port (default: 8080)")
     serve_parser.add_argument(
-        "--host", default=None, help="Host to bind to (default: 127.0.0.1)"
+        "--port",
+        type=int,
+        default=None,
+        help="Port (default: 8080) [env: OAUTH_PORT]",
+    )
+    serve_parser.add_argument(
+        "--host",
+        default=None,
+        help="Host to bind to (default: 127.0.0.1) [env: OAUTH_HOST]",
     )
     serve_parser.add_argument(
         "--admin-port",
         type=int,
         default=None,
-        help="Start the admin dashboard on this port as well",
+        help="Start the admin dashboard on this port as well [env: OAUTH_ADMIN_PORT]",
     )
     serve_parser.add_argument(
-        "--admin-host", default=None, help="Admin dashboard host (default: 127.0.0.1)"
+        "--admin-host",
+        default=None,
+        help="Admin dashboard host (default: 127.0.0.1) [env: OAUTH_ADMIN_HOST]",
     )
     serve_parser.add_argument(
-        "--admin-auth-user", default=_env("OAUTH_ADMIN_AUTH_USER")
+        "--admin-auth-user",
+        default=_env("OAUTH_ADMIN_AUTH_USER"),
+        help="Admin dashboard basic-auth username [env: OAUTH_ADMIN_AUTH_USER]",
     )
     serve_parser.add_argument(
-        "--admin-auth-password", default=_env("OAUTH_ADMIN_AUTH_PASSWORD")
+        "--admin-auth-password",
+        default=_env("OAUTH_ADMIN_AUTH_PASSWORD"),
+        help="Admin dashboard basic-auth password [env: OAUTH_ADMIN_AUTH_PASSWORD]",
     )
     serve_parser.add_argument(
-        "--token-expires-in", type=int, default=None, help="Token expiry in seconds"
+        "--token-expires-in",
+        type=int,
+        default=None,
+        help="Token expiry in seconds [env: OAUTH_TOKEN_EXPIRES_IN]",
     )
     serve_parser.add_argument(
         "--refresh-token-expires-in",
         type=int,
         default=None,
-        help="Refresh token expiry in seconds",
+        help="Refresh token expiry in seconds [env: OAUTH_REFRESH_TOKEN_EXPIRES_IN]",
     )
     serve_parser.add_argument(
         "--rate-limit-per-minute",
         type=int,
         default=None,
-        help="Requests per minute per IP (0 disables)",
+        help="Requests per minute per IP (0 disables) [env: OAUTH_RATE_LIMIT_PER_MINUTE]",
     )
     serve_parser.add_argument(
         "--trust-proxy",
         action="store_true",
         default=_env("OAUTH_TRUST_PROXY") is not None,
-        help="Trust X-Forwarded-For (only behind a proxy)",
+        help="Trust X-Forwarded-For (only behind a proxy) [env: OAUTH_TRUST_PROXY]",
     )
     serve_parser.add_argument(
         "--rsa-private-key", default=_env("OAUTH_RSA_PRIVATE_KEY")
@@ -283,7 +299,15 @@ def main(args: list[str] | None = None) -> int:
 
     if parsed.app_key:
         os.environ["APP_KEY"] = parsed.app_key
-    ensure_app_key(paths)
+    needs_app_key = (
+        parsed.command in ("serve", "admin")
+        or (
+            parsed.command == "clients"
+            and getattr(parsed, "clients_command", None) == "create"
+        )
+    )
+    if needs_app_key:
+        ensure_app_key(paths)
 
     if parsed.command == "serve":
         return _cmd_serve(parsed, paths, file_config)
@@ -550,7 +574,27 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
         if generated_signing and signing_secret:
             lines.append(f"JWT_ALGORITHM={algorithm.name}")
             lines.append(f'JWT_SECRET="hex:{signing_secret.hex()}"')
-        _output_client_env(args.output, lines, client_id, "client")
+        if getattr(args, "json", False) and not args.output:
+            print(
+                json.dumps(
+                    {
+                        "client_id": client_id,
+                        "public": args.public,
+                        "client_secret": base64.b64encode(client_secret).decode()
+                        if generated_secret and client_secret
+                        else None,
+                        "jwt_algorithm": algorithm.name
+                        if generated_signing
+                        else None,
+                        "jwt_secret": f"hex:{signing_secret.hex()}"
+                        if generated_signing and signing_secret
+                        else None,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            _output_client_env(args.output, lines, client_id, "client")
         return 0
 
     if args.clients_command == "list":
@@ -604,7 +648,10 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
         with database.connect() as db:
             deleted = ClientRepository(db).delete(args.client_id)
         if deleted:
-            print(f"Deleted client '{args.client_id}'")
+            if getattr(args, "json", False):
+                print(json.dumps({"deleted": True, "client_id": args.client_id}, indent=2))
+            else:
+                print(f"Deleted client '{args.client_id}'")
             return 0
         print(f"Error: Client '{args.client_id}' not found", file=sys.stderr)
         return 1
@@ -628,7 +675,10 @@ def _cmd_users(args, paths: AppPaths, file_config: FileConfig) -> int:
                 print(f"Error: User '{args.username}' already exists", file=sys.stderr)
                 return 1
             user_repo.create(args.username, password)
-        print(f"Created user '{args.username}'")
+        if getattr(args, "json", False):
+            print(json.dumps({"created": True, "username": args.username}, indent=2))
+        else:
+            print(f"Created user '{args.username}'")
         return 0
 
     if args.users_command == "list":
@@ -664,7 +714,10 @@ def _cmd_users(args, paths: AppPaths, file_config: FileConfig) -> int:
         with database.connect() as db:
             deleted = UserRepository(db).delete(args.username)
         if deleted:
-            print(f"Deleted user '{args.username}'")
+            if getattr(args, "json", False):
+                print(json.dumps({"deleted": True, "username": args.username}, indent=2))
+            else:
+                print(f"Deleted user '{args.username}'")
             return 0
         print(f"Error: User '{args.username}' not found", file=sys.stderr)
         return 1
@@ -675,7 +728,10 @@ def _cmd_users(args, paths: AppPaths, file_config: FileConfig) -> int:
         with database.connect() as db:
             updated = UserRepository(db).update_password(args.username, password)
         if updated:
-            print(f"Updated password for user '{args.username}'")
+            if getattr(args, "json", False):
+                print(json.dumps({"updated": True, "username": args.username}, indent=2))
+            else:
+                print(f"Updated password for user '{args.username}'")
             return 0
         print(f"Error: User '{args.username}' not found", file=sys.stderr)
         return 1

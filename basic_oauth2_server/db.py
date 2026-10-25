@@ -31,7 +31,10 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from basic_oauth2_server.config import ServerConfig, get_app_key
 from basic_oauth2_server.crypto import decrypt_from_base64, encrypt_to_base64
-from basic_oauth2_server.exceptions import InvalidGrantException
+from basic_oauth2_server.exceptions import (
+    InvalidGrantException,
+    OAuthServerErrorException,
+)
 from basic_oauth2_server.jwt import Algorithm, create_access_token, get_algorithm
 
 logger = logging.getLogger(__name__)
@@ -602,7 +605,12 @@ class TokenRepository:
         """
         algorithm = get_algorithm(client.algorithm)
         if isinstance(algorithm, SymmetricAlgorithm):
-            signing_secret = client.get_signing_secret()
+            try:
+                signing_secret = client.get_signing_secret()
+            except Exception as exc:
+                raise OAuthServerErrorException(
+                    "Could not decrypt client signing secret (APP_KEY mismatch?)"
+                ) from exc
             if signing_secret is None:
                 raise ValueError(
                     f"Client '{client.client_id}' has no signing secret configured"

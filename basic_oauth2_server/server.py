@@ -495,6 +495,20 @@ def _render_oauth_error(
     )
 
 
+def _validate_stored_secrets() -> None:
+    """Fail fast when APP_KEY cannot decrypt stored signing secrets."""
+    with database.connect() as db:
+        for client in ClientRepository(db).list():
+            if client.encrypted_signing_secret:
+                try:
+                    client.get_signing_secret()
+                except Exception as exc:  # noqa: BLE001 - surface a clear error
+                    raise ValueError(
+                        "APP_KEY does not match the key used to encrypt stored "
+                        "client signing secrets"
+                    ) from exc
+
+
 def run_server(
     config: ServerConfig, admin_config: AdminConfig | None = None
 ) -> None:  # pragma: no cover
@@ -504,6 +518,7 @@ def run_server(
     import uvicorn
 
     app = create_app(config)
+    _validate_stored_secrets()
     if admin_config is not None:
         from basic_oauth2_server.admin import create_admin_app
 

@@ -123,6 +123,8 @@ class FileConfig:
         path.write_text(
             "# basic-oauth2-server configuration\n"
             "# CLI flags > this file > environment variables > defaults.\n"
+            "# Only these server defaults are read from this file; admin\n"
+            "# credentials, signing keys and bootstrap values are CLI/env options.\n"
             '# app_url = "http://localhost:8080"\n'
             '# host = "127.0.0.1"\n'
             "# port = 8080\n"
@@ -319,10 +321,16 @@ def ensure_app_key(paths: AppPaths | None = None) -> None:
 
 
 def get_app_key() -> bytes:
-    """Get the APP_KEY for encryption, raising if not set or too short."""
+    """Get the APP_KEY for encryption, raising if not set or too short.
+
+    Accepts ``base64:...``, a path to a key file, or raw text.
+    """
     key = os.environ.get("APP_KEY")
     if not key:
         raise ValueError("APP_KEY environment variable is required")
+
+    if Path(key).is_file():
+        key = Path(key).read_text().strip()
 
     if key.startswith("base64:"):
         key_bytes = base64.b64decode(key[len("base64:") :])

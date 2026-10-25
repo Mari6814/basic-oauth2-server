@@ -64,14 +64,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 )
             # Add rate limit headers to response
             response = await call_next(request)
-            remaining = self._limiter.get_remaining(client_ip)
-            response.headers["X-RateLimit-Limit"] = str(
-                self._limiter.requests_per_minute
-            )
-            response.headers["X-RateLimit-Remaining"] = str(remaining)
-            response.headers["X-RateLimit-Reset"] = str(
-                self._limiter.get_reset_time(client_ip)
-            )
+            if self._limiter.requests_per_minute > 0:
+                remaining = self._limiter.get_remaining(client_ip)
+                response.headers["X-RateLimit-Limit"] = str(
+                    self._limiter.requests_per_minute
+                )
+                response.headers["X-RateLimit-Remaining"] = str(remaining)
+                response.headers["X-RateLimit-Reset"] = str(
+                    self._limiter.get_reset_time(client_ip)
+                )
             return response
         return await call_next(request)
 

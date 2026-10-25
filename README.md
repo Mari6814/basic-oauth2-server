@@ -62,8 +62,10 @@ curl http://localhost:8080/oauth2/token \
   -d scope=read
 ```
 
-Client secrets are accepted both as the raw value and as standard base64.
-Start the admin dashboard alongside the server with `--admin-port 8081`.
+The **token endpoint** accepts client secrets both as the raw value and as
+standard base64. CLI options that take secrets use the
+[secret value protocol](#secret-values) below. Start the admin dashboard
+alongside the server with `--admin-port 8081`.
 
 ## CLI
 
@@ -205,7 +207,12 @@ options, ...) use this protocol:
 | anything else | **File path** containing the raw secret |
 
 Plain inline text is not accepted, and there is no `@` prefix: file paths are
-the default so shell autocompletion works.
+the default so shell autocompletion works. Secret files are read **verbatim**;
+use `printf` rather than `echo` if the trailing newline matters.
+
+`APP_KEY` follows the same idea (`base64:...`, a file path, or raw text of at
+least 32 bytes). Passwords and the interactive password prompt are literal
+strings, not secret files.
 
 ## XDG storage
 
@@ -224,7 +231,9 @@ permissions in the state directory and printed once, so it survives restarts.
 Configuration precedence is: **CLI flag > config file > environment variable >
 built-in default**. A `config.toml` is read from the XDG config directory; see
 `config init` for the available keys. Unknown keys and parse errors are
-reported instead of being ignored.
+reported instead of being ignored. Only server defaults belong in the file:
+signing keys, admin credentials and bootstrap client/user values are CLI or
+environment options.
 
 ## HTTP API
 
@@ -253,7 +262,8 @@ The user authenticates with HTTP Basic auth. Supported `prompt` values:
 
 `/authorize` returns JSON with the validated parameters, a signed consent
 token and `confirm_url`. Posting `token` (or `consent_token`) to
-`/authorize/confirm` returns a `302` redirect with `code` and `state`.
+`/authorize/confirm` with the same Basic auth as `/authorize` returns a `302`
+redirect with `code` and `state`.
 
 ### Token endpoint
 
@@ -272,8 +282,8 @@ curl -d grant_type=refresh_token -d client_id=app -d client_secret=appsecret \
   -d refresh_token=... http://localhost:8080/oauth2/token
 ```
 
-Access tokens contain `iss`, `sub`, `aud`, `scope`, `azp`, `client_id`, `iat`,
-`exp` and `jti`.
+Access tokens contain `iss`, `sub`, `aud` (when an audience is requested),
+`scope`, `azp`, `client_id`, `iat`, `exp` and `jti`.
 
 ## Known limitations
 
