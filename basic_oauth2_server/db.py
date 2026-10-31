@@ -30,11 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from basic_oauth2_server.config import ServerConfig, get_app_key
-from basic_oauth2_server.crypto import decrypt_from_base64, encrypt_to_base64
-from basic_oauth2_server.exceptions import (
-    InvalidGrantException,
-    OAuthServerErrorException,
-)
+from basic_oauth2_server.exceptions import InvalidGrantException
 from basic_oauth2_server.jwt import Algorithm, create_access_token, get_algorithm
 
 logger = logging.getLogger(__name__)
@@ -87,9 +83,6 @@ class Client(TimestampMixin, Base):
     # The client chooses based on their verification capabilities.
     # TODO: Does sqlalchmey support Mapped of Enums? A string doesn't feel too nice.
     algorithm: Mapped[str] = mapped_column(String(20), default="HS256")
-    # AES-encrypted signing secret (for symmetric/HMAC algorithms only).
-    # TODO: Does the db actually not have a way to store these besides Text/string? Same with the secret above. I guess the getter/setter ingest/emit bytes and internally fully handle them as base64, its fine, as bytes for secrets is usually clear.
-    encrypted_signing_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Comma-separated list of allowed scopes.
     scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Comma-separated list of allowed audiences.
@@ -137,16 +130,6 @@ class Client(TimestampMixin, Base):
         """Compute and store HMAC-SHA256 of the client secret, keyed with APP_KEY."""
         self.client_secret = hmac.digest(get_app_key(), secret, "sha256").hex()
 
-    def get_signing_secret(self) -> bytes | None:
-        """Decrypt and return the signing secret (for HMAC algorithms). Returns None if not set."""
-        if not self.encrypted_signing_secret:
-            return None
-        return decrypt_from_base64(self.encrypted_signing_secret, get_app_key())
-
-    def set_signing_secret(self, secret: bytes) -> None:
-        """Encrypt and store the signing secret."""
-        self.encrypted_signing_secret = encrypt_to_base64(secret, get_app_key())
-
     def get_scopes_list(self) -> list[str]:
         """Return scopes as a list."""
         if not self.scopes:
@@ -168,13 +151,6 @@ class Client(TimestampMixin, Base):
         if not self.redirect_uris:
             return []
         return [uri.strip() for uri in self.redirect_uris.split(",") if uri.strip()]
-
-    def get_signing_secret_fingerprint(self) -> str | None:
-        """Return a short SHA256 fingerprint of the signing secret with a `sha256:` prefix, or None if not set."""
-        secret = self.get_signing_secret()
-        if not secret:
-            return None
-        return f"sha256:{hashlib.sha256(secret).hexdigest()}"
 
 
 class User(TimestampMixin, Base):
@@ -305,7 +281,6 @@ class ClientRepository:
         client_id: str,
         algorithm: Algorithm,
         client_secret: bytes | None = None,
-        signing_secret: bytes | None = None,
         scopes: list[str] | None = None,
         audiences: list[str] | None = None,
         redirect_uris: list[str] | None = None,
@@ -316,8 +291,8 @@ class ClientRepository:
         Args:
             client_id: Unique client identifier.
             algorithm: JWT signing algorithm (HS256, RS256, EdDSA, etc.).
-            client_secret: Raw secret bytes, stored as an HMAC hash.
-            signing_secret: Signing secret for HMAC algorithms, stored encrypted.
+            client_secret: Raw secret bytes, stored as an HMAC hash. None creates
+                a public (PKCE-only) client.
             scopes: Allowed scopes.
             audiences: Allowed audiences.
             redirect_uris: Allowed redirect URIs for the authorization code flow.
@@ -335,12 +310,8 @@ class ClientRepository:
             raise ValueError("client_id must not be empty")
         if client_secret is not None and not client_secret:
             raise ValueError("client secret must not be empty")
-        if signing_secret is not None and not signing_secret:
-            raise ValueError("signing secret must not be empty")
         if client_secret is not None:
             client.set_secret(client_secret)
-        if signing_secret is not None:
-            client.set_signing_secret(signing_secret)
 
         self._db._session.add(client)
         self._db._session.commit()
@@ -604,33 +575,24 @@ class TokenRepository:
         server's private key for the algorithm family.
         """
         algorithm = get_algorithm(client.algorithm)
+        signing_key, kid = self._config.load_private_key(algorithm)
         if isinstance(algorithm, SymmetricAlgorithm):
-            try:
-                signing_secret = client.get_signing_secret()
-            except Exception as exc:
-                raise OAuthServerErrorException(
-                    "Could not decrypt client signing secret (APP_KEY mismatch?)"
-                ) from exc
-            if signing_secret is None:
-                raise ValueError(
-                    f"Client '{client.client_id}' has no signing secret configured"
-                )
             token = create_access_token(
                 subject=subject,
                 algorithm=algorithm,
-                secret=signing_secret,
+                secret=signing_key,
                 scopes=scopes,
                 audience=audience,
                 expires_in=self._config.token_expires_in,
                 issuer=self._config.app_url,
                 client_id=client.client_id,
+                kid=kid,
             )
         else:
-            private_key, kid = self._config.load_private_key(algorithm)
             token = create_access_token(
                 subject=subject,
                 algorithm=algorithm,
-                private_key=private_key,
+                private_key=signing_key,
                 scopes=scopes,
                 audience=audience,
                 expires_in=self._config.token_expires_in,

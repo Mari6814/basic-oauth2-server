@@ -1,0 +1,14 @@
+# config
+
+Inspect or create the XDG configuration.
+
+```
+basic-oauth2-server config <paths|show|init>
+```
+
+- `config paths` - print config/data/state directories, database and key file
+- `config show` - print `config.toml` and the effective database path
+- `config init` - write a commented default `config.toml`
+
+Configuration precedence: CLI flag > config file > environment variable >
+default.

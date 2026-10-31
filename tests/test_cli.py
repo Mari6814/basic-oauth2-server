@@ -123,7 +123,8 @@ class TestClientsCreate:
         out = capsys.readouterr().out
         assert "OAUTH_CLIENT_ID=clientA" in out
         assert "OAUTH_CLIENT_SECRET=" in out
-        assert "JWT_SECRET=" in out
+        assert "JWT_ALGORITHM=HS256" in out
+        assert "JWT_SECRET=" not in out
         client = get_client("clientA")
         assert client is not None
         assert client.algorithm == "HS256"
@@ -186,8 +187,9 @@ class TestClientsCreate:
         )
         assert result == 0
         out = capsys.readouterr().out
-        # Asymmetric: no signing secret should be printed
+        # Asymmetric: no signing secret is printed
         assert "JWT_SECRET=" not in out
+        assert "JWT_ALGORITHM=RS256" in out
         client = get_client("clientRS")
         assert client is not None
         assert client.algorithm == "RS256"
@@ -249,10 +251,12 @@ class TestUsersCreate:
     def test_create_user_prompts_when_no_password(
         self, db: str, capsys: CaptureFixture[str]
     ) -> None:
-        with patch("getpass.getpass", return_value="prompted-pw") as mock_getpass:
+        with patch(
+            "basic_oauth2_server.cli._read_password", return_value="prompted-pw"
+        ) as mock_read:
             result = main(["--db", db, "users", "create", "-u", "bob"])
         assert result == 0
-        mock_getpass.assert_called_once()
+        mock_read.assert_called_once()
         assert get_user("bob") is not None
 
     def test_create_duplicate_user_returns_1(
@@ -335,10 +339,12 @@ class TestUsersUpdatePassword:
     ) -> None:
         main(["--db", db, "users", "create", "-u", "henry", "-p", "old-pw"])
         capsys.readouterr()
-        with patch("getpass.getpass", return_value="prompted-new-pw") as mock_getpass:
+        with patch(
+            "basic_oauth2_server.cli._read_password", return_value="prompted-new-pw"
+        ) as mock_read:
             result = main(["--db", db, "users", "update-password", "-u", "henry"])
         assert result == 0
-        mock_getpass.assert_called_once()
+        mock_read.assert_called_once()
         user = get_user("henry")
         assert user is not None
         assert user.verify_password("prompted-new-pw")
@@ -456,283 +462,6 @@ class TestAuthCodesPrune:
     ) -> None:
         result = main(["--db", db, "auth-codes"])
         assert result == 1
-
-
-class TestServeCreateRootClient:
-    def test_creates_root_client_default_algorithm(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(["--db", db, "serve", "--create-default-client"])
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "Created default client 'default'" in out
-        assert "OAUTH_DEFAULT_CLIENT_SECRET=" in out
-        assert "JWT_SECRET=" in out
-        client = get_client("default")
-        assert client is not None
-        assert client.algorithm == "HS256"
-
-    def test_client_secret_not_printed_when_provided(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-client",
-                    "--default-client-secret",
-                    "base64:" + base64.b64encode(b"mysecret").decode(),
-                ]
-            )
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "OAUTH_DEFAULT_CLIENT_SECRET=" not in out
-        client = get_client("default")
-        assert client is not None
-        assert client.verify_client_secret(b"mysecret")
-
-    def test_skips_if_root_client_already_exists(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            main(["--db", db, "serve", "--create-default-client"])
-        capsys.readouterr()
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(["--db", db, "serve", "--create-default-client"])
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "skipping" in out.lower()
-        assert "Created" not in out
-
-    def test_symmetric_prints_jwt_secret_and_algorithm(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-client",
-                    "--default-client-algorithm",
-                    "HS256",
-                ]
-            )
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "JWT_SECRET=" in out
-        assert "JWT_ALGORITHM=HS256" in out
-
-    def test_symmetric_signing_secret_not_printed_when_provided(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-client",
-                    "--default-client-algorithm",
-                    "HS256",
-                    "--default-client-signing-secret",
-                    "0xdeadbeef",
-                ]
-            )
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "JWT_SECRET=" not in out
-        client = get_client("default")
-        assert client is not None
-        assert client.get_signing_secret() == bytes.fromhex("deadbeef")
-
-    def test_asymmetric_no_jwt_secret_printed(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-client",
-                    "--default-client-algorithm",
-                    "RS256",
-                ]
-            )
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "JWT_SECRET=" not in out
-        client = get_client("default")
-        assert client is not None
-        assert client.algorithm == "RS256"
-
-    def test_asymmetric_signing_key_is_not_stored_on_client(
-        self, db: str, tmp_path: Path, capsys: CaptureFixture[str]
-    ) -> None:
-        key_file = tmp_path / "fake.pem"
-        key_file.write_bytes(
-            b"-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----"
-        )
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-client",
-                    "--default-client-algorithm",
-                    "RS256",
-                    "--default-client-signing-secret",
-                    str(key_file),
-                ]
-            )
-        assert result == 0
-        client = get_client("default")
-        assert client is not None
-        # The private key belongs to the server, not to the client record.
-        assert client.get_signing_secret() is None
-
-    def test_with_custom_id_scopes_and_audiences(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-client",
-                    "--default-client-id",
-                    "myrootclient",
-                    "--default-client-scopes",
-                    "read write",
-                    "--default-client-audiences",
-                    "https://api.example.com",
-                ]
-            )
-        assert result == 0
-        client = get_client("myrootclient")
-        assert client is not None
-        assert "read" in client.get_scopes_list()
-        assert "write" in client.get_scopes_list()
-        assert "https://api.example.com" in client.get_audiences_list()
-
-
-class TestServeCreateRootUser:
-    def test_creates_root_user_with_password_flag(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-user",
-                    "--default-password",
-                    "secret123",
-                ]
-            )
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "Created default user 'default'" in out
-        user = get_user("default")
-        assert user is not None
-        assert user.verify_password("secret123")
-
-    def test_creates_root_user_prompts_when_no_password(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("getpass.getpass", return_value="prompted-pw") as mock_getpass:
-            with patch("basic_oauth2_server.server.run_server"):
-                result = main(["--db", db, "serve", "--create-default-user"])
-        assert result == 0
-        mock_getpass.assert_called_once()
-        user = get_user("default")
-        assert user is not None
-        assert user.verify_password("prompted-pw")
-
-    def test_updates_existing_user_password(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-user",
-                    "--default-password",
-                    "old-pw",
-                ]
-            )
-        capsys.readouterr()
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-user",
-                    "--default-password",
-                    "new-pw",
-                ]
-            )
-        assert result == 0
-        out = capsys.readouterr().out
-        assert "Updated default user 'default'" in out
-        user = get_user("default")
-        assert user is not None
-        assert user.verify_password("new-pw")
-        assert not user.verify_password("old-pw")
-
-    def test_updates_existing_user_prompts_when_no_password(
-        self, db: str, capsys: CaptureFixture[str]
-    ) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-user",
-                    "--default-password",
-                    "old-pw",
-                ]
-            )
-        capsys.readouterr()
-        with patch("getpass.getpass", return_value="new-pw-prompted") as mock_getpass:
-            with patch("basic_oauth2_server.server.run_server"):
-                result = main(["--db", db, "serve", "--create-default-user"])
-        assert result == 0
-        mock_getpass.assert_called_once()
-        user = get_user("default")
-        assert user is not None
-        assert user.verify_password("new-pw-prompted")
-        assert not user.verify_password("old-pw")
-
-    def test_with_custom_username(self, db: str, capsys: CaptureFixture[str]) -> None:
-        with patch("basic_oauth2_server.server.run_server"):
-            result = main(
-                [
-                    "--db",
-                    db,
-                    "serve",
-                    "--create-default-user",
-                    "--default-username",
-                    "admin",
-                    "--default-password",
-                    "adminpass",
-                ]
-            )
-        assert result == 0
-        user = get_user("admin")
-        assert user is not None
-        assert user.verify_password("adminpass")
 
 
 def test_config_file_takes_precedence_over_environment(

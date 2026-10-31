@@ -9,12 +9,16 @@ import pytest
 from jws_algorithms import SymmetricAlgorithm
 
 from basic_oauth2_server.client_credentials_grant import handle_client_credentials
-from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.config import ServerConfig, SigningKeys
 from basic_oauth2_server.db import ClientRepository, TokenRepository, database, init_db
 from basic_oauth2_server.exceptions import (
     InvalidAudienceException,
     InvalidClientException,
     InvalidScopeException,
+)
+
+_HS_KEYS = SigningKeys.from_values(
+    hs256="test=base64:dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE="
 )
 
 
@@ -43,7 +47,6 @@ def configured_database(db_path: str) -> Generator[None, None, None]:
             client_id="test-client",
             client_secret=b"test-secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"signing-secret-1234567890abcdef",
             scopes=["read", "write"],
             audiences=["https://api.example.com"],
             redirect_uris=None,
@@ -56,7 +59,7 @@ def configured_database(db_path: str) -> Generator[None, None, None]:
 @pytest.fixture
 def config(db_path: str) -> ServerConfig:
     """Return server config for the configured test database."""
-    return ServerConfig(db_path=db_path)
+    return ServerConfig(db_path=db_path, signing_keys=_HS_KEYS)
 
 
 def test_success_form_credentials(config: ServerConfig) -> None:

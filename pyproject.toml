@@ -1,12 +1,11 @@
 [project]
 name = "basic-oauth2-server"
 version = "0.1.6"
-description = "A simple OAuth 2.0 client credentials server for testing and development"
+description = "A lightweight OAuth 2.0 authorization server for development and integration testing"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "bcrypt>=5.0.0",
-    "cryptography>=45.0.0",
     "fastapi>=0.128.5",
     "jws-algorithms>=1.3.0",
     "python-multipart>=0.0.22",
@@ -27,8 +26,23 @@ classifiers = [
 license = "MIT"
 license-files = ["LICENSE"]
 
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["basic_oauth2_server"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+basic_oauth2_server = ["help/*.md"]
+
+[tool.setuptools.exclude-package-data]
+basic_oauth2_server = ["__pycache__/*", "*.pyc"]
+
 [dependency-groups]
 dev = [
+    "cryptography>=45.0.0",
     "httpx>=0.28.0",
     "pytest>=9.0.2",
     "pytest-cov>=7.1.0",

@@ -26,20 +26,20 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self,
         app: ASGIApp,
         rate_limiter: RateLimiter | None = None,
-        trust_proxy: bool = False,
+        trust_all_proxies: bool = False,
         requests_per_minute: int | None = None,
     ) -> None:
         super().__init__(app)
         self._limiter = rate_limiter or RateLimiter(
             requests_per_minute if requests_per_minute is not None else 20
         )
-        self._trust_proxy = trust_proxy
+        self._trust_all_proxies = trust_all_proxies
 
     async def dispatch(self, request: Request, call_next) -> Response:
         # Only rate limit specific endpoints
         if request.url.path in self.RATE_LIMITED_PATHS:
             forwarded_for = (
-                request.headers.get("x-forwarded-for") if self._trust_proxy else None
+                request.headers.get("x-forwarded-for") if self._trust_all_proxies else None
             )
             client_ip = (
                 forwarded_for.split(",")[0].strip()

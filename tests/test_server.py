@@ -13,7 +13,7 @@ from urllib.parse import urlparse, parse_qs
 from jws_algorithms import AsymmetricAlgorithm, SymmetricAlgorithm
 from fastapi.testclient import TestClient
 
-from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.config import ServerConfig, SigningKeys
 from basic_oauth2_server.db import (
     ClientRepository,
     RefreshToken,
@@ -24,6 +24,10 @@ from basic_oauth2_server.db import (
 )
 from basic_oauth2_server.jwt import create_access_token
 from basic_oauth2_server.server import create_app
+
+_TEST_SIGNING_KEYS = SigningKeys.from_values(
+    hs256="test=base64:dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE="
+)
 
 
 @pytest.fixture
@@ -47,7 +51,6 @@ def client_with_db(temp_db: str) -> TestClient:
             client_id="test-client",
             client_secret=b"test-secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"test-signing-secret-1234567890",
             scopes=["read", "write"],
             audiences=["https://api.test.com"],
             redirect_uris=["http://localhost/callback"],
@@ -55,7 +58,7 @@ def client_with_db(temp_db: str) -> TestClient:
         )
         UserRepository(db).create("testuser", "testpass")
 
-    config = ServerConfig(
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,
         host="localhost",
         port=8080,
         db_path=temp_db,
@@ -73,7 +76,7 @@ def _repo_config(
     db_path: str | None = None, refresh_token_expires_in: int = 2592000
 ) -> ServerConfig:
     """Build a repository config for helper operations."""
-    return ServerConfig(
+    return ServerConfig(signing_keys=_TEST_SIGNING_KEYS,
         db_path=db_path or database._db_path or "./oauth.db",
         refresh_token_expires_in=refresh_token_expires_in,
     )
@@ -171,11 +174,10 @@ def test_request_subset_of_allowed_scopes(temp_db: str) -> None:
         client_id="subset-client",
         client_secret=b"subset-secret",
         algorithm=SymmetricAlgorithm.HS256,
-        signing_secret=b"subset-signing-secret-000",
         scopes=["read", "write", "admin"],
     )
 
-    config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
     app = create_app(config)
     tc = TestClient(app)
 
@@ -284,11 +286,10 @@ def test_request_one_of_allowed_audiences(temp_db: str) -> None:
         client_id="audience-client",
         client_secret=b"audience-secret",
         algorithm=SymmetricAlgorithm.HS256,
-        signing_secret=b"audience-signing-secret-000",
         audiences=["https://api.a.example", "https://api.b.example"],
     )
 
-    config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
     app = create_app(config)
     tc = TestClient(app)
 
@@ -339,7 +340,7 @@ def client_with_rsa(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
+        signing_keys=SigningKeys.from_values(rsa=f"rsa={KEYS_DIR / 'rsa-private.pem'}"),
     )
     app = create_app(config)
     return TestClient(app)
@@ -358,7 +359,7 @@ def client_with_es256(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        ec_p256_private_key=str(KEYS_DIR / 'es256-private.pem'),
+        signing_keys=SigningKeys.from_values(ec_p256=f"p256={KEYS_DIR / 'es256-private.pem'}"),
     )
     app = create_app(config)
     return TestClient(app)
@@ -377,7 +378,7 @@ def client_with_es384(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        ec_p384_private_key=str(KEYS_DIR / 'es384-private.pem'),
+        signing_keys=SigningKeys.from_values(ec_p384=f"p384={KEYS_DIR / 'es384-private.pem'}"),
     )
     app = create_app(config)
     return TestClient(app)
@@ -396,7 +397,7 @@ def client_with_es512(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        ec_p521_private_key=str(KEYS_DIR / 'es512-private.pem'),
+        signing_keys=SigningKeys.from_values(ec_p521=f"p521={KEYS_DIR / 'es512-private.pem'}"),
     )
     app = create_app(config)
     return TestClient(app)
@@ -415,7 +416,7 @@ def client_with_eddsa(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        eddsa_private_key=str(KEYS_DIR / 'ed25519-private.pem'),
+        signing_keys=SigningKeys.from_values(eddsa=f"ed={KEYS_DIR / 'ed25519-private.pem'}"),
     )
     app = create_app(config)
     return TestClient(app)
@@ -452,7 +453,7 @@ def client_with_ps256(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
+        signing_keys=SigningKeys.from_values(rsa=f"rsa={KEYS_DIR / 'rsa-private.pem'}"),
     )
     app = create_app(config)
     return TestClient(app)
@@ -561,8 +562,7 @@ def client_with_key_id(temp_db: str) -> TestClient:
         host="localhost",
         port=8080,
         db_path=temp_db,
-        rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
-        rsa_key_id="my-rsa-key-1",
+        signing_keys=SigningKeys.from_values(rsa=f"rsa={KEYS_DIR / 'rsa-private.pem'}"),
     )
     app = create_app(config)
     return TestClient(app)
@@ -584,7 +584,7 @@ def test_token_includes_kid_header(client_with_key_id: TestClient) -> None:
     header_b64 += "=" * (4 - len(header_b64) % 4)
     header = json.loads(base64.urlsafe_b64decode(header_b64))
     assert header["alg"] == "RS256"
-    assert header["kid"] == "my-rsa-key-1"
+    assert header["kid"] == "rsa"
 
 
 @pytest.fixture
@@ -594,10 +594,9 @@ def client_with_issuer(temp_db: str) -> TestClient:
         client_id="issuer-client",
         client_secret=b"issuer-secret",
         algorithm=SymmetricAlgorithm.HS256,
-        signing_secret=b"issuer-signing-secret-1234567890",
     )
 
-    config = ServerConfig(
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,
         host="localhost",
         port=8080,
         db_path=temp_db,
@@ -1474,7 +1473,6 @@ class TestRefreshTokenGrant:
             client_id="expiry-client",
             client_secret=b"expiry-secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"expiry-signing-secret-12345",
             redirect_uris=["http://localhost/callback"],
         )
         create_user("testuser", "testpass")
@@ -1486,7 +1484,7 @@ class TestRefreshTokenGrant:
             expires_in=-1,
         )
 
-        config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+        config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
         app = create_app(config)
         tc = TestClient(app)
 
@@ -1509,14 +1507,12 @@ class TestRefreshTokenGrant:
             client_id="client-a",
             client_secret=b"secret-a",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"signing-secret-a-12345",
             redirect_uris=["http://localhost/callback"],
         )
         create_client(
             client_id="client-b",
             client_secret=b"secret-b",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"signing-secret-b-12345",
             redirect_uris=["http://localhost/callback"],
         )
         create_user("testuser", "testpass")
@@ -1529,7 +1525,7 @@ class TestRefreshTokenGrant:
             expires_in=3600,
         )
 
-        config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+        config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
         app = create_app(config)
         tc = TestClient(app)
 
@@ -1659,12 +1655,11 @@ def test_authorize_redirect_uri_validation(temp_db: str) -> None:
         client_id="redirect-client",
         client_secret=b"redirect-secret",
         algorithm=SymmetricAlgorithm.HS256,
-        signing_secret=b"redirect-signing-secret-12345",
         redirect_uris=["https://example.com/callback", "https://app.example.com/oauth"],
     )
     create_user("testuser", "testpass")
 
-    config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
     app = create_app(config)
     tc = TestClient(app)
 
@@ -1705,11 +1700,10 @@ def test_authorize_redirect_uri_no_restriction(temp_db: str) -> None:
         client_id="open-client",
         client_secret=b"open-secret",
         algorithm=SymmetricAlgorithm.HS256,
-        signing_secret=b"open-signing-secret-123456",
     )
     create_user("testuser", "testpass")
 
-    config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
     app = create_app(config)
     tc = TestClient(app)
 
@@ -1735,10 +1729,9 @@ def test_token_expires_in_configurable(temp_db: str) -> None:
         client_id="expiry-client",
         client_secret=b"expiry-secret",
         algorithm=SymmetricAlgorithm.HS256,
-        signing_secret=b"expiry-signing-secret-12345",
     )
 
-    config = ServerConfig(
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,
         host="localhost", port=8080, db_path=temp_db, token_expires_in=7200
     )
     app = create_app(config)
@@ -1853,14 +1846,13 @@ class TestAuthorizeConfirmUserMismatch:
             client_id="mismatch-client",
             client_secret=b"mismatch-secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"mismatch-signing-secret-12345",
             scopes=["read"],
             redirect_uris=["http://localhost/callback"],
         )
         create_user("alice", "alicepass")
         create_user("bob", "bobpass")
 
-        config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+        config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
         app = create_app(config)
         tc = TestClient(app)
 
@@ -1902,7 +1894,6 @@ class TestAuthorizeConfirmUserMismatch:
             client_id="client-a",
             client_secret=b"secret-a",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"signing-secret-a-12345",
             scopes=["read"],
             redirect_uris=["http://localhost/callback"],
         )
@@ -1910,14 +1901,13 @@ class TestAuthorizeConfirmUserMismatch:
             client_id="client-b",
             client_secret=b"secret-b",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"signing-secret-b-12345",
             scopes=["read"],
             redirect_uris=["http://localhost/callback"],
         )
         create_user("alice", "alicepass")
         create_user("bob", "bobpass")
 
-        config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+        config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
         app = create_app(config)
         tc = TestClient(app)
 
@@ -2044,7 +2034,7 @@ def test_generic_exception_handler(
         raise RuntimeError("simulated internal failure")
 
     monkeypatch.setattr(_server, "handle_client_credentials", _raise)
-    config = ServerConfig(host="localhost", port=8080, db_path=temp_db)
+    config = ServerConfig(signing_keys=_TEST_SIGNING_KEYS,host="localhost", port=8080, db_path=temp_db)
     app = create_app(config)
     tc = TestClient(app, raise_server_exceptions=False)
     response = tc.post(
@@ -2112,7 +2102,6 @@ def test_public_client_authorization_code_flow(client_with_db: TestClient) -> No
         client_id="public-client",
         client_secret=None,
         algorithm=SymmetricAlgorithm.HS256,
-        signing_secret=b"public-signing-secret-1234567890",
         scopes=["read"],
         redirect_uris=["http://localhost/callback"],
     )

@@ -16,7 +16,7 @@ from basic_oauth2_server.authorization_code_grant import (
     handle_authorization_code as _handle_authorization_code,
     handle_refresh_token as _handle_refresh_token,
 )
-from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.config import ServerConfig, SigningKeys
 from basic_oauth2_server.db import (
     AuthorizationCode,
     ClientRepository,
@@ -31,6 +31,10 @@ from basic_oauth2_server.exceptions import (
     InvalidClientException,
     InvalidGrantException,
     InvalidRequestException,
+)
+
+_HS_KEYS = SigningKeys.from_values(
+    hs256="test=base64:dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE="
 )
 
 
@@ -54,7 +58,6 @@ def configured_database(db_path: str) -> Generator[None, None, None]:
             client_id="test-client",
             client_secret=b"test-secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"signing-secret-1234567890abcdef",
             scopes=["read", "write"],
             audiences=["https://api.example.com"],
             redirect_uris=["https://example.com/callback"],
@@ -68,7 +71,7 @@ def configured_database(db_path: str) -> Generator[None, None, None]:
 @pytest.fixture
 def config(db_path: str) -> ServerConfig:
     """Return server config for the configured test database."""
-    return ServerConfig(db_path=db_path)
+    return ServerConfig(db_path=db_path, signing_keys=_HS_KEYS)
 
 
 def _repo_config(refresh_token_expires_in: int = 2592000) -> ServerConfig:
@@ -76,6 +79,7 @@ def _repo_config(refresh_token_expires_in: int = 2592000) -> ServerConfig:
     return ServerConfig(
         db_path=database._db_path or "./oauth.db",
         refresh_token_expires_in=refresh_token_expires_in,
+        signing_keys=_HS_KEYS,
     )
 
 
@@ -351,7 +355,6 @@ class TestHandleAuthorizationCode:
             client_id="other-client",
             client_secret=b"other-secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"other-signing-secret-1234567890",
         )
         code = create_authorization_code(
             client_id="test-client",
@@ -564,7 +567,6 @@ class TestHandleRefreshToken:
             client_id="other-client",
             client_secret=b"other-secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"other-signing-secret-1234567890",
         )
         refresh_token = create_refresh_token(
             client_id="test-client",

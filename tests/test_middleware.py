@@ -12,7 +12,7 @@ from basic_oauth2_server.rate_limiter import RateLimiter
 
 
 def _make_app_with_rate_limit(
-    requests_per_minute: int = 5, trust_proxy: bool = False
+    requests_per_minute: int = 5, trust_all_proxies: bool = False
 ) -> FastAPI:
     """Create a minimal app with RateLimitMiddleware for testing."""
     app = FastAPI()
@@ -20,7 +20,7 @@ def _make_app_with_rate_limit(
     app.add_middleware(
         RateLimitMiddleware,
         rate_limiter=limiter,
-        trust_proxy=trust_proxy,
+        trust_all_proxies=trust_all_proxies,
     )
 
     @app.get("/oauth2/token")
@@ -117,7 +117,7 @@ class TestRateLimitMiddleware:
 
     def test_uses_x_forwarded_for_when_trusted(self) -> None:
         client = TestClient(
-            _make_app_with_rate_limit(requests_per_minute=1, trust_proxy=True)
+            _make_app_with_rate_limit(requests_per_minute=1, trust_all_proxies=True)
         )
         client.get("/oauth2/token", headers={"x-forwarded-for": "10.0.0.1"})
         response = client.get("/oauth2/token", headers={"x-forwarded-for": "10.0.0.2"})
@@ -125,7 +125,7 @@ class TestRateLimitMiddleware:
 
     def test_x_forwarded_for_uses_first_ip(self) -> None:
         client = TestClient(
-            _make_app_with_rate_limit(requests_per_minute=1, trust_proxy=True)
+            _make_app_with_rate_limit(requests_per_minute=1, trust_all_proxies=True)
         )
         client.get(
             "/oauth2/token", headers={"x-forwarded-for": "10.0.0.1, 192.168.1.1"}

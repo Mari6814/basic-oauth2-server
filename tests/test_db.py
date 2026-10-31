@@ -568,71 +568,6 @@ class TestClientSecretAndSigningSecret:
         assert client is not None
         assert client.verify_client_secret("not-mysecret") is False
 
-    def test_get_signing_secret_returns_none_when_not_set(self, db_path: str) -> None:
-        """get_signing_secret returns None when no signing secret has been configured."""
-        create_client(
-            client_id="no-signing-secret-client",
-            algorithm=SymmetricAlgorithm.HS256,
-            client_secret=b"client-secret",
-            # no signing_secret
-        )
-        client = get_client("no-signing-secret-client")
-        assert client is not None
-        assert client.get_signing_secret() is None
-
-    def test_set_and_get_signing_secret_roundtrip(self, db_path: str) -> None:
-        """set_signing_secret stores the secret and get_signing_secret retrieves it."""
-        create_client(
-            client_id="signing-roundtrip-client",
-            algorithm=SymmetricAlgorithm.HS256,
-            client_secret=b"client-secret",
-        )
-        client = get_client("signing-roundtrip-client")
-        assert client is not None
-
-        with get_session() as session:
-            c = session.get(Client, "signing-roundtrip-client")
-            assert c is not None
-            c.set_signing_secret(b"my-new-signing-secret")
-            session.commit()
-
-        updated = get_client("signing-roundtrip-client")
-        assert updated is not None
-        assert updated.get_signing_secret() == b"my-new-signing-secret"
-
-    def test_get_signing_secret_fingerprint_returns_none_when_not_set(
-        self, db_path: str
-    ) -> None:
-        """get_signing_secret_fingerprint returns None when no signing secret is set."""
-        create_client(
-            client_id="no-fingerprint-client",
-            algorithm=SymmetricAlgorithm.HS256,
-            client_secret=b"client-secret",
-        )
-        client = get_client("no-fingerprint-client")
-        assert client is not None
-        assert client.get_signing_secret_fingerprint() is None
-
-    def test_get_signing_secret_fingerprint_returns_sha256_digest(
-        self, db_path: str
-    ) -> None:
-        """get_signing_secret_fingerprint returns the sha256 fingerprint when set."""
-        signing_secret = b"test-signing-secret"
-        create_client(
-            client_id="fingerprint-client",
-            algorithm=SymmetricAlgorithm.HS256,
-            client_secret=b"client-secret",
-            signing_secret=signing_secret,
-        )
-        client = get_client("fingerprint-client")
-        assert client is not None
-
-        fingerprint = client.get_signing_secret_fingerprint()
-        expected = f"sha256:{hashlib.sha256(signing_secret).hexdigest()}"
-
-        assert fingerprint == expected
-
-
 def test_refresh_token_reuse_revokes_family(db_path: str) -> None:
     """Reusing a consumed refresh token deletes the whole rotation family."""
     with database.connect() as db:
@@ -640,7 +575,6 @@ def test_refresh_token_reuse_revokes_family(db_path: str) -> None:
             client_id="family-client",
             client_secret=b"secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"family-signing-secret-1234567890",
         )
         UserRepository(db).create("family-user", "pw")
         repo = TokenRepository(db, ServerConfig(db_path=db_path))

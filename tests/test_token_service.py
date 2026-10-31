@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from jws_algorithms import AsymmetricAlgorithm, SymmetricAlgorithm
 
-from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.config import ServerConfig, SigningKeys
 from basic_oauth2_server.db import (
     ClientRepository,
     RefreshToken,
@@ -20,6 +20,10 @@ from basic_oauth2_server.db import (
     init_db,
 )
 from basic_oauth2_server.exceptions import OAuthServerErrorException
+
+_TEST_SIGNING_KEYS = SigningKeys.from_values(
+    hs256="test=base64:dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE="
+)
 
 KEYS_DIR = Path(__file__).parent / "keys"
 
@@ -54,13 +58,12 @@ def test_access_token_symmetric(tmp_path: Path, db_path: str) -> None:
             client_id="client1",
             client_secret=b"secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=secret_file.read_bytes(),
             scopes=["read"],
             audiences=None,
             redirect_uris=None,
             title=None,
         )
-        token = TokenRepository(db, ServerConfig(db_path=db_path)).issue_access_token(
+        token = TokenRepository(db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS,db_path=db_path)).issue_access_token(
             client=client,
             subject="client1",
             scopes=["read"],
@@ -84,7 +87,6 @@ def test_access_token_asymmetric(db_path: str) -> None:
             client_id="client2",
             client_secret=b"secret",
             algorithm=AsymmetricAlgorithm.RS256,
-            signing_secret=None,
             scopes=None,
             audiences=None,
             redirect_uris=None,
@@ -94,8 +96,7 @@ def test_access_token_asymmetric(db_path: str) -> None:
             db,
             ServerConfig(
                 db_path=db_path,
-                rsa_private_key=str(KEYS_DIR / 'rsa-private.pem'),
-                rsa_key_id="kid123",
+                signing_keys=SigningKeys.from_values(rsa=f"kid123={KEYS_DIR / 'rsa-private.pem'}"),
             ),
         ).issue_access_token(
             client=client,
@@ -115,26 +116,30 @@ def test_access_token_asymmetric(db_path: str) -> None:
     assert set(payload["scope"].split()) == {"write"}
 
 
-def test_access_token_missing_secret(db_path: str) -> None:
-    """Test error when symmetric client has no signing secret configured."""
+def test_access_token_symmetric_uses_server_key(db_path: str) -> None:
+    """Symmetric tokens are signed with the server-level HS key."""
     with database.connect() as db:
         client = ClientRepository(db).create(
             client_id="client3",
             client_secret=b"secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=None,
             scopes=None,
             audiences=None,
             redirect_uris=None,
             title=None,
         )
-        with pytest.raises(ValueError, match="has no signing secret configured"):
-            TokenRepository(db, ServerConfig(db_path=db_path)).issue_access_token(
-                client=client,
-                subject="client3",
-                scopes=None,
-                audience=None,
-            )
+        token = TokenRepository(
+            db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS, db_path=db_path)
+        ).issue_access_token(
+            client=client,
+            subject="client3",
+            scopes=None,
+            audience=None,
+        )
+
+    header = json.loads(base64.urlsafe_b64decode(token.split(".")[0] + "=="))
+    assert header["alg"] == "HS256"
+    assert header["kid"] == "test"
 
 
 def test_access_token_missing_key(db_path: str) -> None:
@@ -144,14 +149,13 @@ def test_access_token_missing_key(db_path: str) -> None:
             client_id="client4",
             client_secret=b"secret",
             algorithm=AsymmetricAlgorithm.RS256,
-            signing_secret=None,
             scopes=None,
             audiences=None,
             redirect_uris=None,
             title=None,
         )
         with pytest.raises(ValueError, match="No private key configured"):
-            TokenRepository(db, ServerConfig(db_path=db_path)).issue_access_token(
+            TokenRepository(db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS,db_path=db_path)).issue_access_token(
                 client=client,
                 subject="client4",
                 scopes=None,
@@ -168,7 +172,6 @@ def test_create_refresh_token_for_client_persists_token(db_path: str) -> None:
             client_id="client-refresh",
             client_secret=b"secret",
             algorithm=SymmetricAlgorithm.HS256,
-            signing_secret=b"refresh-signing-secret-1234567890",
             scopes=None,
             audiences=None,
             redirect_uris=None,
@@ -176,7 +179,7 @@ def test_create_refresh_token_for_client_persists_token(db_path: str) -> None:
         )
         user_repo.create("alice", "password")
         token = TokenRepository(
-            db, ServerConfig(db_path=db_path, refresh_token_expires_in=1234)
+            db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS,db_path=db_path, refresh_token_expires_in=1234)
         ).issue_refresh_token(
             client=client,
             user_id="alice",

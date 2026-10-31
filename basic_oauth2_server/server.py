@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from jws_algorithms import SymmetricAlgorithm
 
-from basic_oauth2_server.config import AdminConfig, ServerConfig
+from basic_oauth2_server.config import ServerConfig
 from basic_oauth2_server.db import (
     Client,
     ClientRepository,
@@ -143,7 +143,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.add_middleware(TokenCacheControlMiddleware)
     app.add_middleware(
         RateLimitMiddleware,
-        trust_proxy=config.trust_proxy,
+        trust_all_proxies=config.trust_all_proxies,
         requests_per_minute=config.rate_limit_per_minute,
     )
     init_db(config.db_path)
@@ -495,42 +495,24 @@ def _render_oauth_error(
     )
 
 
-def _validate_stored_secrets() -> None:
-    """Fail fast when APP_KEY cannot decrypt stored signing secrets."""
+def _validate_client_algorithms(config: ServerConfig) -> None:
+    """Fail fast when a stored client needs a signing key that is not configured."""
     with database.connect() as db:
         for client in ClientRepository(db).list():
-            if client.encrypted_signing_secret:
-                try:
-                    client.get_signing_secret()
-                except Exception as exc:  # noqa: BLE001 - surface a clear error
-                    raise ValueError(
-                        "APP_KEY does not match the key used to encrypt stored "
-                        "client signing secrets"
-                    ) from exc
+            algorithm = get_algorithm(client.algorithm)
+            if config.signing_keys.get(algorithm) is None:
+                raise ValueError(
+                    f"Client '{client.client_id}' uses {algorithm.name} but no key is "
+                    "configured; start the server with the matching key option"
+                )
 
 
-def run_server(
-    config: ServerConfig, admin_config: AdminConfig | None = None
-) -> None:  # pragma: no cover
-    """Run the OAuth server, optionally with the admin dashboard alongside it."""
-    import threading
-
+def run_server(config: ServerConfig) -> None:  # pragma: no cover
+    """Run the OAuth server."""
     import uvicorn
 
     app = create_app(config)
-    _validate_stored_secrets()
-    if admin_config is not None:
-        from basic_oauth2_server.admin import create_admin_app
-
-        admin_app = create_admin_app(admin_config)
-
-        def serve_admin() -> None:
-            uvicorn.run(
-                admin_app, host=admin_config.host, port=admin_config.port
-            )
-
-        threading.Thread(target=serve_admin, daemon=True).start()
-
+    _validate_client_algorithms(config)
     uvicorn.run(app, host=config.host, port=config.port)
 
 
@@ -590,21 +572,20 @@ def _get_active_token_claims(
     except ValueError:
         return None
 
+    material = config.signing_keys.get(algorithm)
+    if material is None:
+        return None
     if isinstance(algorithm, SymmetricAlgorithm):
-        signing_secret = client.get_signing_secret()
-        if signing_secret is None:
-            return None
         verified_claims = verify_jwt(
             token,
             algorithm=algorithm,
-            secret=signing_secret,
+            secret=material.value,
             public_key=None,
             issuer=config.app_url,
         )
     else:
         try:
-            private_key, _ = config.load_private_key(algorithm)
-            public_key = _derive_public_key(private_key)
+            public_key = _derive_public_key(material.value)
         except Exception:
             return None
         verified_claims = verify_jwt(

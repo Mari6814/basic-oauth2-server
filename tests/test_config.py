@@ -5,146 +5,81 @@ import os
 from pathlib import Path
 
 import pytest
-from jws_algorithms import AsymmetricAlgorithm
+from jws_algorithms import AsymmetricAlgorithm, SymmetricAlgorithm
 from pytest import MonkeyPatch
 
 from basic_oauth2_server.config import (
-    AdminConfig,
     ServerConfig,
+    SigningKeys,
     ensure_app_key,
     get_app_key,
 )
 
 
-class TestLoadPrivateKey:
-    """Tests for ServerConfig.load_private_key."""
+class TestSigningKeys:
+    """Tests for server-level signing keys."""
 
-    @staticmethod
-    def _inline(data: bytes) -> str:
-        return "base64:" + base64.b64encode(data).decode()
+    def test_parses_multiple_key_entries(self) -> None:
+        keys = SigningKeys.from_values(rsa="id1=base64:aGVsbG8=,id2=hex:00ff")
+        material = keys.get(AsymmetricAlgorithm.RS256)
+        assert material is not None
+        assert material.id == "id1"
+        assert material.value == b"hello"
+        assert [key.id for key in keys.rsa] == ["id1", "id2"]
 
-    def test_rsa_key_from_string(self) -> None:
-        """RSA key loaded from inline string."""
-        config = ServerConfig(rsa_private_key=TestLoadPrivateKey._inline(b"rsa-key-data"))
-        key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
-        assert key == b"rsa-key-data"
-        assert kid is None
+    def test_lookup_by_algorithm_family(self) -> None:
+        keys = SigningKeys.from_values(
+            hs256="h=base64:aGVsbG8=",
+            ec_p256="p=base64:cA==",
+            ec_p521="q=base64:cQ==",
+            eddsa="e=base64:ZQ==",
+        )
+        assert keys.get(SymmetricAlgorithm.HS256).id == "h"
+        assert keys.get(AsymmetricAlgorithm.ES256).id == "p"
+        assert keys.get(AsymmetricAlgorithm.ES512).id == "q"
+        assert keys.get(AsymmetricAlgorithm.EdDSA).id == "e"
 
-    def test_rsa_key_shared_across_rsa_algorithms(self) -> None:
-        """All RSA-based algorithms use the same rsa_private_key."""
-        config = ServerConfig(rsa_private_key=TestLoadPrivateKey._inline(b"rsa-key-data"))
-        for alg in (
-            AsymmetricAlgorithm.RS256,
-            AsymmetricAlgorithm.RS384,
-            AsymmetricAlgorithm.RS512,
-            AsymmetricAlgorithm.PS256,
-            AsymmetricAlgorithm.PS384,
-            AsymmetricAlgorithm.PS512,
-        ):
-            key, kid = config.load_private_key(alg)
-            assert key == b"rsa-key-data"
-            assert kid is None
-
-    def test_ec_p256_key(self) -> None:
-        config = ServerConfig(ec_p256_private_key=TestLoadPrivateKey._inline(b"ec256-key"))
-        key, kid = config.load_private_key(AsymmetricAlgorithm.ES256)
-        assert key == b"ec256-key"
-        assert kid is None
-
-    def test_ec_p384_key(self) -> None:
-        config = ServerConfig(ec_p384_private_key=TestLoadPrivateKey._inline(b"ec384-key"))
-        key, kid = config.load_private_key(AsymmetricAlgorithm.ES384)
-        assert key == b"ec384-key"
-        assert kid is None
-
-    def test_ec_p521_key(self) -> None:
-        config = ServerConfig(ec_p521_private_key=TestLoadPrivateKey._inline(b"ec521-key"))
-        key, kid = config.load_private_key(AsymmetricAlgorithm.ES512)
-        assert key == b"ec521-key"
-        assert kid is None
-
-    def test_eddsa_key(self) -> None:
-        config = ServerConfig(eddsa_private_key=TestLoadPrivateKey._inline(b"eddsa-key"))
-        key, kid = config.load_private_key(AsymmetricAlgorithm.EdDSA)
-        assert key == b"eddsa-key"
-        assert kid is None
+    def test_rsa_algorithms_share_keys(self) -> None:
+        config = ServerConfig(signing_keys=SigningKeys.from_values(rsa="r=base64:a2V5"))
+        for algorithm in (AsymmetricAlgorithm.RS256, AsymmetricAlgorithm.PS512):
+            assert config.load_private_key(algorithm) == (b"key", "r")
 
     def test_missing_key_raises(self) -> None:
-        """Raise ValueError when no key is configured for the algorithm."""
-        config = ServerConfig()
         with pytest.raises(ValueError, match="No private key configured"):
-            config.load_private_key(AsymmetricAlgorithm.RS256)
+            ServerConfig().load_private_key(AsymmetricAlgorithm.RS256)
 
     def test_key_from_file(self, tmp_path: Path) -> None:
-        """Load key from a plain file path."""
-        key_file = tmp_path / "rsa.pem"
-        key_file.write_bytes(b"file-rsa-key-content")
-        config = ServerConfig(rsa_private_key=str(key_file))
-        key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
-        assert key == b"file-rsa-key-content"
-        assert kid is None
+        key_file = tmp_path / "key.pem"
+        key_file.write_bytes(b"file-key")
+        config = ServerConfig(
+            signing_keys=SigningKeys.from_values(rsa=f"id={key_file}")
+        )
+        assert config.load_private_key(AsymmetricAlgorithm.RS256) == (
+            b"file-key",
+            "id",
+        )
 
     def test_key_from_file_not_found(self, tmp_path: Path) -> None:
-        """Raise FileNotFoundError when referenced file doesn't exist."""
-        config = ServerConfig(rsa_private_key=str(tmp_path / "missing.pem"))
         with pytest.raises(FileNotFoundError):
-            config.load_private_key(AsymmetricAlgorithm.RS256)
+            SigningKeys.from_values(rsa=f"id={tmp_path / 'missing'}")
 
-    def test_key_from_base64(self) -> None:
-        """Load key from base64-encoded string."""
-        config = ServerConfig(rsa_private_key="base64:aGVsbG8=")
-        key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
-        assert key == b"hello"
-        assert kid is None
+    def test_duplicate_id_rejected(self) -> None:
+        with pytest.raises(ValueError, match="Duplicate"):
+            SigningKeys.from_values(rsa="a=base64:MQ==,a=base64:Mg==")
 
-    def test_key_from_hex(self) -> None:
-        """Load key from hex-encoded string."""
-        config = ServerConfig(rsa_private_key="0xdeadbeef")
-        key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
-        assert key == b"\xde\xad\xbe\xef"
-        assert kid is None
+    def test_invalid_entry_rejected(self) -> None:
+        with pytest.raises(ValueError, match="expected id=value"):
+            SigningKeys.from_values(rsa="nokey")
 
-    def test_result_is_cached(self, tmp_path: Path) -> None:
-        """Repeated calls return the same cached object."""
-        key_file = tmp_path / "key.pem"
-        key_file.write_bytes(b"cached-key")
-        config = ServerConfig(rsa_private_key=str(key_file))
-        first, kid1 = config.load_private_key(AsymmetricAlgorithm.RS256)
-        # Delete the file — cached result should still be returned
-        key_file.unlink()
-        second, kid2 = config.load_private_key(AsymmetricAlgorithm.RS256)
-        assert first is second
-        assert kid1 == kid2
-
-    def test_returns_key_id(self) -> None:
-        """Returns the correct key id for each algorithm family."""
-        config = ServerConfig(
-            rsa_private_key=TestLoadPrivateKey._inline(b"rsa-key-data"),
-            rsa_key_id="rsa-kid",
-            ec_p256_private_key=TestLoadPrivateKey._inline(b"ec256-key"),
-            ec_p256_key_id="ec256-kid",
-            ec_p384_private_key=TestLoadPrivateKey._inline(b"ec384-key"),
-            ec_p384_key_id="ec384-kid",
-            ec_p521_private_key=TestLoadPrivateKey._inline(b"ec521-key"),
-            ec_p521_key_id="ec521-kid",
-            eddsa_private_key=TestLoadPrivateKey._inline(b"eddsa-key"),
-            eddsa_key_id="eddsa-kid",
+    def test_entries_only_include_asymmetric_keys(self) -> None:
+        keys = SigningKeys.from_values(
+            hs256="h=base64:aGVsbG8=", rsa="r=base64:a2V5"
         )
-        key, kid = config.load_private_key(AsymmetricAlgorithm.RS256)
-        assert key == b"rsa-key-data"
-        assert kid == "rsa-kid"
-        key, kid = config.load_private_key(AsymmetricAlgorithm.ES256)
-        assert key == b"ec256-key"
-        assert kid == "ec256-kid"
-        key, kid = config.load_private_key(AsymmetricAlgorithm.ES384)
-        assert key == b"ec384-key"
-        assert kid == "ec384-kid"
-        key, kid = config.load_private_key(AsymmetricAlgorithm.ES512)
-        assert key == b"ec521-key"
-        assert kid == "ec521-kid"
-        key, kid = config.load_private_key(AsymmetricAlgorithm.EdDSA)
-        assert key == b"eddsa-key"
-        assert kid == "eddsa-kid"
+        entries = keys.entries()
+        assert len(entries) == 1
+        algorithm, material = entries[0]
+        assert algorithm == AsymmetricAlgorithm.RS256
+        assert material.id == "r"
 
 
 class TestServerConfigFromEnv:
@@ -155,17 +90,16 @@ class TestServerConfigFromEnv:
             "OAUTH_PORT",
             "OAUTH_DB_PATH",
             "APP_URL",
-            "OAUTH_RSA_PRIVATE_KEY",
-            "OAUTH_EC_P256_PRIVATE_KEY",
-            "OAUTH_EC_P384_PRIVATE_KEY",
-            "OAUTH_EC_P521_PRIVATE_KEY",
-            "OAUTH_EDDSA_PRIVATE_KEY",
-            "OAUTH_RSA_KEY_ID",
-            "OAUTH_EC_P256_KEY_ID",
-            "OAUTH_EC_P384_KEY_ID",
-            "OAUTH_EC_P521_KEY_ID",
-            "OAUTH_EDDSA_KEY_ID",
+            "OAUTH_RSA_KEYS",
+            "OAUTH_EC_P256_KEYS",
+            "OAUTH_EC_P384_KEYS",
+            "OAUTH_EC_P521_KEYS",
+            "OAUTH_EDDSA_KEYS",
+            "OAUTH_HS256_SIGNING_SECRETS",
+            "OAUTH_HS384_SIGNING_SECRETS",
+            "OAUTH_HS512_SIGNING_SECRETS",
             "OAUTH_TOKEN_EXPIRES_IN",
+            "OAUTH_TRUST_ALL_PROXIES",
         ):
             monkeypatch.delenv(var, raising=False)
         config = ServerConfig.from_env()
@@ -174,22 +108,28 @@ class TestServerConfigFromEnv:
         assert config.db_path == ""
         assert config.app_url == "http://localhost:8080"
         assert config.token_expires_in == 3600
+        assert config.trust_all_proxies is False
+        assert config.signing_keys.get(AsymmetricAlgorithm.RS256) is None
 
     def test_reads_env_vars(self, monkeypatch: MonkeyPatch) -> None:
         """from_env picks up configured environment variables."""
         monkeypatch.setenv("OAUTH_HOST", "0.0.0.0")
         monkeypatch.setenv("OAUTH_PORT", "9000")
-        monkeypatch.setenv("OAUTH_DB_PATH", "/tmp/mydb.db")
+        monkeypatch.setenv("OAUTH_DB_PATH", "/workspace/mydb.db")
         monkeypatch.setenv("APP_URL", "https://auth.example.com")
-        monkeypatch.setenv("OAUTH_RSA_PRIVATE_KEY", "my-rsa-key")
+        monkeypatch.setenv("OAUTH_RSA_KEYS", "my-id=base64:aGVsbG8=")
         monkeypatch.setenv("OAUTH_TOKEN_EXPIRES_IN", "7200")
+        monkeypatch.setenv("OAUTH_TRUST_ALL_PROXIES", "true")
         config = ServerConfig.from_env()
         assert config.host == "0.0.0.0"
         assert config.port == 9000
-        assert config.db_path == "/tmp/mydb.db"
+        assert config.db_path == "/workspace/mydb.db"
         assert config.app_url == "https://auth.example.com"
-        assert config.rsa_private_key == "my-rsa-key"
         assert config.token_expires_in == 7200
+        assert config.trust_all_proxies is True
+        material = config.signing_keys.get(AsymmetricAlgorithm.RS256)
+        assert material is not None
+        assert material.id == "my-id"
 
     def test_rejects_non_absolute_app_url(self, monkeypatch: MonkeyPatch) -> None:
         """from_env rejects APP_URL values that are not absolute URIs."""
@@ -223,36 +163,6 @@ class TestServerConfigFromEnv:
         """Runtime None must not be accepted for app_url."""
         with pytest.raises(ValueError, match="app_url"):
             ServerConfig(app_url=None)  # type: ignore[arg-type]
-
-
-class TestAdminConfigFromEnv:
-    def test_defaults_when_no_env_vars(self, monkeypatch: MonkeyPatch) -> None:
-        """from_env returns defaults when no relevant env vars are set."""
-        for var in ("APP_URL", "OAUTH_ADMIN_HOST", "OAUTH_ADMIN_PORT", "OAUTH_DB_PATH"):
-            monkeypatch.delenv(var, raising=False)
-        config = AdminConfig.from_env()
-        assert config.host == "127.0.0.1"
-        assert config.port == 8081
-        assert config.db_path == ""
-        assert config.app_url == "http://localhost:8080"
-
-    def test_reads_env_vars(self, monkeypatch: MonkeyPatch) -> None:
-        """from_env picks up configured environment variables."""
-        monkeypatch.setenv("APP_URL", "https://app.example.com")
-        monkeypatch.setenv("OAUTH_ADMIN_HOST", "0.0.0.0")
-        monkeypatch.setenv("OAUTH_ADMIN_PORT", "9090")
-        monkeypatch.setenv("OAUTH_DB_PATH", "/data/admin.db")
-        config = AdminConfig.from_env()
-        assert config.app_url == "https://app.example.com"
-        assert config.host == "0.0.0.0"
-        assert config.port == 9090
-        assert config.db_path == "/data/admin.db"
-
-    def test_rejects_non_absolute_app_url(self, monkeypatch: MonkeyPatch) -> None:
-        """from_env rejects APP_URL values that are not absolute URIs."""
-        monkeypatch.setenv("APP_URL", "relative")
-        with pytest.raises(ValueError, match="absolute URI"):
-            AdminConfig.from_env()
 
 
 class TestEnsureAppKey:
@@ -307,6 +217,13 @@ class TestGetAppKey:
         monkeypatch.setenv("APP_KEY", f"base64:{base64.b64encode(raw).decode()}")
         key = get_app_key()
         assert key == raw
+
+    def test_reads_key_from_file(self, monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+        raw = b"test-app-key-1234567890_padded!!"
+        key_file = tmp_path / "app.key"
+        key_file.write_text(f"base64:{base64.b64encode(raw).decode()}")
+        monkeypatch.setenv("APP_KEY", str(key_file))
+        assert get_app_key() == raw
 
     def test_treats_valid_base64_text_as_raw_utf8(
         self, monkeypatch: MonkeyPatch

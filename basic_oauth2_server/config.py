@@ -8,8 +8,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
 from typing import Self
-from dataclasses import dataclass
-from functools import cache
+from dataclasses import dataclass, field
 from jws_algorithms import AsymmetricAlgorithm
 from .utils import decode_prefixed_utf8
 
@@ -81,8 +80,6 @@ class FileConfig:
     app_url: str | None = None
     host: str | None = None
     port: int | None = None
-    admin_host: str | None = None
-    admin_port: int | None = None
     db_path: str | None = None
     token_expires_in: int | None = None
     refresh_token_expires_in: int | None = None
@@ -92,8 +89,6 @@ class FileConfig:
         "app_url",
         "host",
         "port",
-        "admin_host",
-        "admin_port",
         "db_path",
         "token_expires_in",
         "refresh_token_expires_in",
@@ -123,13 +118,11 @@ class FileConfig:
         path.write_text(
             "# basic-oauth2-server configuration\n"
             "# CLI flags > this file > environment variables > defaults.\n"
-            "# Only these server defaults are read from this file; admin\n"
-            "# credentials, signing keys and bootstrap values are CLI/env options.\n"
+            "# Only these server defaults are read from this file; signing\n"
+            "# keys and other secrets are CLI or environment options.\n"
             '# app_url = "http://localhost:8080"\n'
             '# host = "127.0.0.1"\n'
             "# port = 8080\n"
-            '# admin_host = "127.0.0.1"\n'
-            "# admin_port = 8081\n"
             '# db_path = "/path/to/oauth.db"\n'
             "# token_expires_in = 3600\n"
             "# refresh_token_expires_in = 2592000\n"
@@ -152,32 +145,135 @@ def _validate_app_url(app_url: str) -> None:
 
 
 @dataclass(frozen=True)
+class KeyMaterial:
+    """One configured signing key."""
+
+    id: str
+    value: bytes
+
+
+def parse_key_entries(value: str) -> list[KeyMaterial]:
+    """Parse ``id=secret,id2=secret2`` key entries."""
+    out: list[KeyMaterial] = []
+    for entry in value.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        if "=" not in entry:
+            raise ValueError(f"Invalid key entry '{entry}': expected id=value")
+        key_id, secret = entry.split("=", 1)
+        key_id = key_id.strip()
+        secret = secret.strip()
+        if not key_id:
+            raise ValueError("Key id must not be empty")
+        if not secret:
+            raise ValueError(f"Key '{key_id}' has an empty value")
+        if any(key.id == key_id for key in out):
+            raise ValueError(f"Duplicate key id '{key_id}'")
+        out.append(
+            KeyMaterial(
+                id=key_id,
+                value=decode_prefixed_utf8(secret, allow_from_file=True),
+            )
+        )
+    if not out:
+        raise ValueError("No key entries provided")
+    return out
+
+
+@dataclass(frozen=True)
+class SigningKeys:
+    """Server-level signing keys, grouped by algorithm family."""
+
+    hs256: tuple[KeyMaterial, ...] = ()
+    hs384: tuple[KeyMaterial, ...] = ()
+    hs512: tuple[KeyMaterial, ...] = ()
+    rsa: tuple[KeyMaterial, ...] = ()
+    ec_p256: tuple[KeyMaterial, ...] = ()
+    ec_p384: tuple[KeyMaterial, ...] = ()
+    ec_p521: tuple[KeyMaterial, ...] = ()
+    eddsa: tuple[KeyMaterial, ...] = ()
+
+    def get(self, algorithm) -> KeyMaterial | None:
+        """Return the first key used for signing with the given algorithm."""
+        name = algorithm.name
+        if name == "HS256":
+            keys = self.hs256
+        elif name == "HS384":
+            keys = self.hs384
+        elif name == "HS512":
+            keys = self.hs512
+        elif name == "ES256":
+            keys = self.ec_p256
+        elif name == "ES384":
+            keys = self.ec_p384
+        elif name == "ES512":
+            keys = self.ec_p521
+        elif name == "EdDSA":
+            keys = self.eddsa
+        else:
+            keys = self.rsa
+        return keys[0] if keys else None
+
+    def entries(self) -> list[tuple[AsymmetricAlgorithm, KeyMaterial]]:
+        """All asymmetric keys, for JWKS generation."""
+        out: list[tuple[AsymmetricAlgorithm, KeyMaterial]] = []
+        for algorithm, keys in (
+            (AsymmetricAlgorithm.RS256, self.rsa),
+            (AsymmetricAlgorithm.ES256, self.ec_p256),
+            (AsymmetricAlgorithm.ES384, self.ec_p384),
+            (AsymmetricAlgorithm.ES512, self.ec_p521),
+            (AsymmetricAlgorithm.EdDSA, self.eddsa),
+        ):
+            for key in keys:
+                out.append((algorithm, key))
+        return out
+
+    @classmethod
+    def from_values(
+        cls,
+        *,
+        hs256: str | None = None,
+        hs384: str | None = None,
+        hs512: str | None = None,
+        rsa: str | None = None,
+        ec_p256: str | None = None,
+        ec_p384: str | None = None,
+        ec_p521: str | None = None,
+        eddsa: str | None = None,
+    ) -> Self:
+        """Build from the CLI/env `id=value,...` strings."""
+        values = {
+            "hs256": hs256,
+            "hs384": hs384,
+            "hs512": hs512,
+            "rsa": rsa,
+            "ec_p256": ec_p256,
+            "ec_p384": ec_p384,
+            "ec_p521": ec_p521,
+            "eddsa": eddsa,
+        }
+        kwargs = {
+            name: tuple(parse_key_entries(value))
+            for name, value in values.items()
+            if value
+        }
+        return cls(**kwargs)
+
+
+@dataclass(frozen=True)
 class ServerConfig:
     """Configuration for the OAuth server."""
 
-    host: str = "localhost"
+    host: str = "127.0.0.1"
     port: int = 8080
-    db_path: str = "./oauth.db"
-    # Used for rate-limiting behind proxy. When enabled, will trust any and all X-Forwarded-For headers. Make sure the header runs behind a proxy.
-    # TODO: I don't think we need this, I think nginx just sets the IP it wants
-    trust_proxy: bool = False
+    db_path: str = ""
+    # Trust every X-Forwarded-* header. Only enable behind a proxy that sanitizes them.
+    trust_all_proxies: bool = False
     # Issuer URL for JWT 'iss' claim
     app_url: str = "http://localhost:8080"
-    # Private keys for asymmetric algorithms (each algorithm family needs its own key)
-    # TODO: These types don't clarify if these are the actual keys or paths to the keys? Maybe we should use NewTypes for key- id, path & loaded key
-    rsa_private_key: str | None = None  # For RS256, RS384, RS512, PS256, PS384, PS512
-    ec_p256_private_key: str | None = None  # For ES256
-    ec_p384_private_key: str | None = None  # For ES384
-    ec_p521_private_key: str | None = None  # For ES512
-    eddsa_private_key: str | None = None  # For EdDSA
-    # These will be added to the JWT 'kid' header and the jwks.json 'kid' field if set
-    rsa_key_id: str | None = None
-    ec_p256_key_id: str | None = None
-    ec_p384_key_id: str | None = None
-    ec_p521_key_id: str | None = None
-    eddsa_key_id: str | None = None
+    signing_keys: SigningKeys = field(default_factory=SigningKeys)
     # Token expiry in seconds (default: 3600 = 1 hour)
-    # TODO: These types also don't clarify if seconds or what they are. Need NewTypes for this.
     token_expires_in: int = 3600
     refresh_token_expires_in: int = 2592000
     # Requests per minute per IP on sensitive endpoints (0 disables).
@@ -187,51 +283,15 @@ class ServerConfig:
         """Validate fields that affect token claim correctness."""
         _validate_app_url(self.app_url)
 
-    @cache
-    def load_private_key(
-        self, algorithm: AsymmetricAlgorithm
-    ) -> tuple[bytes, str | None]:
-        """
-        Load the appropriate private key and key ID for the given algorithm.
-
-        I know that this method keeps the secret in-memory, but tihs is a dev
-        tool and I want to keep it simple, so its fine.
-
-        Returns:
-            (private_key_bytes, key_id)
-        """
-        match algorithm:
-            case (
-                AsymmetricAlgorithm.RS256
-                | AsymmetricAlgorithm.RS384
-                | AsymmetricAlgorithm.RS512
-                | AsymmetricAlgorithm.PS256
-                | AsymmetricAlgorithm.PS384
-                | AsymmetricAlgorithm.PS512
-            ):
-                key_str = self.rsa_private_key
-                key_id = self.rsa_key_id
-            case AsymmetricAlgorithm.ES256:
-                key_str = self.ec_p256_private_key
-                key_id = self.ec_p256_key_id
-            case AsymmetricAlgorithm.ES384:
-                key_str = self.ec_p384_private_key
-                key_id = self.ec_p384_key_id
-            case AsymmetricAlgorithm.ES512:
-                key_str = self.ec_p521_private_key
-                key_id = self.ec_p521_key_id
-            case AsymmetricAlgorithm.EdDSA:
-                key_str = self.eddsa_private_key
-                key_id = self.eddsa_key_id
-            case _:  # pragma: no cover
-                raise ValueError(f"Unsupported algorithm: {algorithm}")
-
-        if not key_str:
+    def load_private_key(self, algorithm) -> tuple[bytes, str]:
+        """Return the configured private key and key id for an algorithm."""
+        material = self.signing_keys.get(algorithm)
+        if material is None:
             raise ValueError(
                 f"No private key configured for {algorithm}. "
-                f"Set the appropriate --*-private-key option or environment variable."
+                "Set the appropriate key option or environment variable."
             )
-        return decode_prefixed_utf8(key_str, allow_from_file=True), key_id
+        return material.value, material.id
 
     @classmethod
     def from_env(cls) -> Self:
@@ -240,19 +300,19 @@ class ServerConfig:
             host=os.environ.get("OAUTH_HOST", "127.0.0.1"),
             port=int(os.environ.get("OAUTH_PORT", "8080")),
             db_path=os.environ.get("OAUTH_DB_PATH", ""),
-            trust_proxy=os.environ.get("OAUTH_TRUST_PROXY", "").lower()
+            trust_all_proxies=os.environ.get("OAUTH_TRUST_ALL_PROXIES", "").lower()
             in ("1", "true", "yes"),
             app_url=os.environ.get("APP_URL", "http://localhost:8080"),
-            rsa_private_key=os.environ.get("OAUTH_RSA_PRIVATE_KEY"),
-            ec_p256_private_key=os.environ.get("OAUTH_EC_P256_PRIVATE_KEY"),
-            ec_p384_private_key=os.environ.get("OAUTH_EC_P384_PRIVATE_KEY"),
-            ec_p521_private_key=os.environ.get("OAUTH_EC_P521_PRIVATE_KEY"),
-            eddsa_private_key=os.environ.get("OAUTH_EDDSA_PRIVATE_KEY"),
-            rsa_key_id=os.environ.get("OAUTH_RSA_KEY_ID"),
-            ec_p256_key_id=os.environ.get("OAUTH_EC_P256_KEY_ID"),
-            ec_p384_key_id=os.environ.get("OAUTH_EC_P384_KEY_ID"),
-            ec_p521_key_id=os.environ.get("OAUTH_EC_P521_KEY_ID"),
-            eddsa_key_id=os.environ.get("OAUTH_EDDSA_KEY_ID"),
+            signing_keys=SigningKeys.from_values(
+                hs256=os.environ.get("OAUTH_HS256_SIGNING_SECRETS"),
+                hs384=os.environ.get("OAUTH_HS384_SIGNING_SECRETS"),
+                hs512=os.environ.get("OAUTH_HS512_SIGNING_SECRETS"),
+                rsa=os.environ.get("OAUTH_RSA_KEYS"),
+                ec_p256=os.environ.get("OAUTH_EC_P256_KEYS"),
+                ec_p384=os.environ.get("OAUTH_EC_P384_KEYS"),
+                ec_p521=os.environ.get("OAUTH_EC_P521_KEYS"),
+                eddsa=os.environ.get("OAUTH_EDDSA_KEYS"),
+            ),
             token_expires_in=int(os.environ.get("OAUTH_TOKEN_EXPIRES_IN", "3600")),
             refresh_token_expires_in=int(
                 os.environ.get("OAUTH_REFRESH_TOKEN_EXPIRES_IN", "2592000")
@@ -260,34 +320,6 @@ class ServerConfig:
             rate_limit_per_minute=int(
                 os.environ.get("OAUTH_RATE_LIMIT_PER_MINUTE", "20")
             ),
-        )
-
-
-@dataclass
-class AdminConfig:
-    """Configuration for the admin dashboard."""
-
-    app_url: str = "http://localhost:8080"
-    host: str = "127.0.0.1"
-    port: int = 8081
-    db_path: str = ""
-    auth_user: str | None = None
-    auth_password: str | None = None
-
-    def __post_init__(self) -> None:
-        """Validate app_url for generated links and callbacks."""
-        _validate_app_url(self.app_url)
-
-    @classmethod
-    def from_env(cls) -> Self:
-        """Create configuration from environment variables."""
-        return cls(
-            app_url=os.environ.get("APP_URL", "http://localhost:8080"),
-            host=os.environ.get("OAUTH_ADMIN_HOST", "127.0.0.1"),
-            port=int(os.environ.get("OAUTH_ADMIN_PORT", "8081")),
-            db_path=os.environ.get("OAUTH_DB_PATH", ""),
-            auth_user=os.environ.get("OAUTH_ADMIN_AUTH_USER"),
-            auth_password=os.environ.get("OAUTH_ADMIN_AUTH_PASSWORD"),
         )
 
 
