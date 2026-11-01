@@ -1,9 +1,10 @@
 """FastAPI OAuth server implementation."""
 
 import logging
+import os
 from collections.abc import Generator
 from typing import Annotated, Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from cryptography.hazmat.primitives import serialization
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
@@ -508,12 +509,54 @@ def _validate_client_algorithms(config: ServerConfig) -> None:
 
 
 def run_server(config: ServerConfig) -> None:  # pragma: no cover
-    """Run the OAuth server."""
+    """Run the OAuth server, recording the bound port in ``server.json``."""
+    import json
+    import socket
+    import time
+    from dataclasses import replace
+
     import uvicorn
+
+    from basic_oauth2_server.config import AppPaths
+
+    if config.signing_keys.is_empty():
+        raise ValueError(
+            "No signing keys configured; provide at least one key option "
+            "(see `basic-oauth2-server help serve`)"
+        )
+
+    family = socket.AF_INET6 if ":" in config.host else socket.AF_INET
+    sock = socket.create_server((config.host, config.port), family=family)
+    actual_port = sock.getsockname()[1]
+    if config.port == 0:
+        config = replace(config, port=actual_port)
+        parsed = urlparse(config.app_url)
+        if parsed.port == 0:
+            netloc = parsed.netloc.replace(":0", f":{actual_port}", 1)
+            config = replace(config, app_url=parsed._replace(netloc=netloc).geturl())
 
     app = create_app(config)
     _validate_client_algorithms(config)
-    uvicorn.run(app, host=config.host, port=config.port)
+
+    paths = AppPaths.discover()
+    paths.ensure_dirs()
+    info_file = paths.state_dir / "server.json"
+    info = {
+        "pid": os.getpid(),
+        "host": config.host,
+        "port": config.port,
+        "app_url": config.app_url,
+        "db_path": config.db_path,
+        "started_at": int(time.time()),
+    }
+    info_file.write_text(json.dumps(info, indent=2))
+    os.chmod(info_file, 0o600)
+    print(f"Starting OAuth server on http://{config.host}:{config.port}")
+    server = uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port))
+    try:
+        server.run(sockets=[sock])
+    finally:
+        info_file.unlink(missing_ok=True)
 
 
 def _authenticate_client(

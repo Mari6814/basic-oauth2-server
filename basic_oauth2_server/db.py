@@ -310,6 +310,8 @@ class ClientRepository:
             raise ValueError("client_id must not be empty")
         if client_secret is not None and not client_secret:
             raise ValueError("client secret must not be empty")
+        if self.get(client_id) is not None:
+            raise ValueError(f"Client '{client_id}' already exists")
         if client_secret is not None:
             client.set_secret(client_secret)
 

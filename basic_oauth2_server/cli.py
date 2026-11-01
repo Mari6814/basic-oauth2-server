@@ -9,6 +9,7 @@ import secrets
 import sys
 import uuid
 from importlib import resources
+from pathlib import Path
 
 from jws_algorithms import AsymmetricAlgorithm, SymmetricAlgorithm
 
@@ -28,6 +29,33 @@ from .utils import decode_prefixed_utf8
 def _env(name: str) -> str | None:
     value = os.environ.get(name)
     return value if value else None
+
+
+def _env_bool(name: str) -> bool:
+    value = _env(name)
+    return value is not None and value.lower() in ("1", "true", "yes", "on")
+
+
+def _global_parent() -> argparse.ArgumentParser:
+    """Global options that can also appear after a subcommand."""
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument("--db", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    parent.add_argument("--app-url", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    parent.add_argument("--app-key", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    parent.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
+    )
+    return parent
+
+
+_GLOBAL_PARENT = _global_parent()
+
+
+def _add_parser(subparsers, name: str, **kwargs):
+    return subparsers.add_parser(name, parents=[_GLOBAL_PARENT], **kwargs)
 
 
 def _pick(cli_value, file_value, env_name: str, default=None, cast=None):
@@ -69,10 +97,20 @@ def _flatten(values: list[str] | None) -> list[str]:
 
 
 def _read_secret_arg(value: str) -> bytes:
-    """Decode a secret argument; `-` reads one line from stdin."""
+    """Decode a secret argument; `-` reads one line from stdin.
+
+    A stdin line that looks like an encoding prefix or an existing file is
+    decoded normally; otherwise it is used literally (stdin is already a
+    non-argv channel).
+    """
     if value == "-":
         line = sys.stdin.readline().rstrip("\r\n")
-        return decode_prefixed_utf8(line, allow_from_file=True)
+        is_spec = line.startswith(
+            ("base64:", "base64url:", "hex:", "0x", "-----")
+        ) or Path(line).is_file()
+        if is_spec:
+            return decode_prefixed_utf8(line, allow_from_file=True)
+        return line.encode("utf-8")
     return decode_prefixed_utf8(value, allow_from_file=True)
 
 
@@ -131,7 +169,7 @@ def main(args: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", help="Commands")
 
     # serve command
-    serve_parser = subparsers.add_parser("serve", help="Start the OAuth server")
+    serve_parser = _add_parser(subparsers, "serve", help="Start the OAuth server")
     serve_parser.add_argument(
         "--port",
         type=int,
@@ -164,7 +202,7 @@ def main(args: list[str] | None = None) -> int:
     serve_parser.add_argument(
         "--trust-all-proxies",
         action="store_true",
-        default=_env("OAUTH_TRUST_ALL_PROXIES") is not None,
+        default=_env_bool("OAUTH_TRUST_ALL_PROXIES"),
         help="Trust every X-Forwarded-* header (only behind a sanitizing proxy) "
         "[env: OAUTH_TRUST_ALL_PROXIES]",
     )
@@ -185,10 +223,10 @@ def main(args: list[str] | None = None) -> int:
         )
 
     # clients command
-    clients_parser = subparsers.add_parser("clients", help="Manage OAuth clients")
+    clients_parser = _add_parser(subparsers, "clients", help="Manage OAuth clients")
     clients_subparsers = clients_parser.add_subparsers(dest="clients_command")
 
-    create_parser = clients_subparsers.add_parser("create", help="Create a new client")
+    create_parser = _add_parser(clients_subparsers, "create", help="Create a new client")
     create_parser.add_argument("-i", "--id", "--client-id", dest="client_id", default=None)
     create_parser.add_argument("-t", "--title", dest="title", default=None)
     create_parser.add_argument("-s", "--client-secret", dest="client_secret", default=None)
@@ -210,47 +248,45 @@ def main(args: list[str] | None = None) -> int:
     create_parser.add_argument("-u", "--aud", "--audience", dest="audiences", action="append")
     create_parser.add_argument("-r", "--redirect-uri", dest="redirect_uris", action="append")
 
-    clients_list_parser = clients_subparsers.add_parser("list", help="List all clients")
-    clients_list_parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    delete_parser = clients_subparsers.add_parser("delete", help="Delete a client")
+    _add_parser(clients_subparsers, "list", help="List all clients")
+    delete_parser = _add_parser(clients_subparsers, "delete", help="Delete a client")
     delete_parser.add_argument("-d", "--client-id", required=True)
 
     # users command
-    users_parser = subparsers.add_parser("users", help="Manage users")
+    users_parser = _add_parser(subparsers, "users", help="Manage users")
     users_subparsers = users_parser.add_subparsers(dest="users_command")
 
-    users_create = users_subparsers.add_parser("create", help="Create a new user")
+    users_create = _add_parser(users_subparsers, "create", help="Create a new user")
     users_create.add_argument("-u", "--username", required=True)
     users_create.add_argument("-p", "--password", default=None)
 
-    users_list_parser = users_subparsers.add_parser("list", help="List all users")
-    users_list_parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    _add_parser(users_subparsers, "list", help="List all users")
 
-    users_delete = users_subparsers.add_parser("delete", help="Delete a user")
+    users_delete = _add_parser(users_subparsers, "delete", help="Delete a user")
     users_delete.add_argument("-u", "--username", required=True)
 
-    users_update = users_subparsers.add_parser(
+    users_update = _add_parser(users_subparsers,
         "update-password", help="Update a user's password"
     )
     users_update.add_argument("-u", "--username", required=True)
     users_update.add_argument("-p", "--password", default=None)
 
     # auth-codes command
-    auth_codes_parser = subparsers.add_parser(
-        "auth-codes", help="Manage authorization codes"
+    auth_codes_parser = _add_parser(
+        subparsers, "auth-codes", help="Manage authorization codes"
     )
     auth_codes_subparsers = auth_codes_parser.add_subparsers(dest="auth_codes_command")
-    auth_codes_subparsers.add_parser("prune", help="Delete used and expired codes")
+    _add_parser(auth_codes_subparsers, "prune", help="Delete used and expired codes")
 
     # config command
-    config_parser = subparsers.add_parser("config", help="Inspect configuration")
+    config_parser = _add_parser(subparsers, "config", help="Inspect configuration")
     config_subparsers = config_parser.add_subparsers(dest="config_command")
-    config_subparsers.add_parser("paths", help="Print XDG paths")
-    config_subparsers.add_parser("show", help="Show the config file")
-    config_subparsers.add_parser("init", help="Write a default config file")
+    _add_parser(config_subparsers, "paths", help="Print XDG paths")
+    _add_parser(config_subparsers, "show", help="Show the config file")
+    _add_parser(config_subparsers, "init", help="Write a default config file")
 
     # help command
-    help_parser = subparsers.add_parser("help", help="Show detailed help pages")
+    help_parser = _add_parser(subparsers, "help", help="Show detailed help pages")
     help_parser.add_argument("topic", nargs="*")
 
     parsed = parser.parse_args(args)
@@ -276,23 +312,23 @@ def main(args: list[str] | None = None) -> int:
     if needs_app_key:
         ensure_app_key(paths)
 
-    if parsed.command == "serve":
-        return _cmd_serve(parsed, paths, file_config)
-    if parsed.command == "clients":
-        return _cmd_clients(parsed, paths, file_config)
-    if parsed.command == "users":
-        return _cmd_users(parsed, paths, file_config)
-    if parsed.command == "auth-codes":
-        return _cmd_auth_codes(parsed, paths, file_config)
-    if parsed.command == "config":
-        return _cmd_config(parsed, paths, file_config)
-    if parsed.command == "help":
-        try:
+    try:
+        if parsed.command == "serve":
+            return _cmd_serve(parsed, paths, file_config)
+        if parsed.command == "clients":
+            return _cmd_clients(parsed, paths, file_config)
+        if parsed.command == "users":
+            return _cmd_users(parsed, paths, file_config)
+        if parsed.command == "auth-codes":
+            return _cmd_auth_codes(parsed, paths, file_config)
+        if parsed.command == "config":
+            return _cmd_config(parsed, paths, file_config)
+        if parsed.command == "help":
             print(_help_page(parsed.topic))
-        except ValueError as error:
-            print(f"Error: {error}", file=sys.stderr)
-            return 1
-        return 0
+            return 0
+    except (ValueError, FileNotFoundError, OSError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -579,18 +615,43 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
         print("Usage: basic-oauth2-server config {paths,show,init}")
         return 1
     if args.config_command == "paths":
-        print(f"config dir:  {paths.config_dir}")
-        print(f"data dir:    {paths.data_dir}")
-        print(f"state dir:   {paths.state_dir}")
-        print(f"database:    {_db_path(args, file_config, paths)}")
-        print(f"config file: {paths.config_file()}")
-        print(f"app key:     {paths.app_key_file()}")
+        values = {
+            "config_dir": str(paths.config_dir),
+            "data_dir": str(paths.data_dir),
+            "state_dir": str(paths.state_dir),
+            "database": _db_path(args, file_config, paths),
+            "config_file": str(paths.config_file()),
+            "app_key": str(paths.app_key_file()),
+        }
+        if getattr(args, "json", False):
+            print(json.dumps(values, indent=2))
+            return 0
+        print(f"config dir:  {values['config_dir']}")
+        print(f"data dir:    {values['data_dir']}")
+        print(f"state dir:   {values['state_dir']}")
+        print(f"database:    {values['database']}")
+        print(f"config file: {values['config_file']}")
+        print(f"app key:     {values['app_key']}")
         return 0
     if args.config_command == "show":
         path = paths.config_file()
+        contents = path.read_text() if path.exists() else None
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "config_file": str(path),
+                        "exists": contents is not None,
+                        "contents": contents,
+                        "effective_database": _db_path(args, file_config, paths),
+                    },
+                    indent=2,
+                )
+            )
+            return 0
         print(f"Configuration file: {path}")
-        if path.exists():
-            print(path.read_text())
+        if contents is not None:
+            print(contents)
         else:
             print("(does not exist; run `basic-oauth2-server config init`)")
         print(f"Effective database: {_db_path(args, file_config, paths)}")

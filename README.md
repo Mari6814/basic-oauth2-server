@@ -21,11 +21,14 @@ uv tool install basic-oauth2-server
 
 ```bash
 # 1. Create a user. The password is read from stdin (or prompted on a terminal).
+#    In scripts: printf 'secret\n' | basic-oauth2-server users create --username alice
 basic-oauth2-server users create --username alice
 
 # 2. Create a client. The client secret is generated and printed once.
 basic-oauth2-server clients create --client-id app \
   --scope read --redirect-uri http://localhost:8080/callback
+#    export the printed value:
+export OAUTH_CLIENT_SECRET=...
 
 # 3. Start the server with at least one signing key.
 basic-oauth2-server serve --hs256-signing-secret dev=base64:c2lnbmtleQ==
@@ -134,12 +137,14 @@ directories. Configuration precedence is **CLI flag > config file >
 environment variable > default**.
 
 When `APP_KEY` is not provided, a key is generated, stored with `0600`
-permissions in the state directory and printed once.
+permissions in the state directory and printed once. Losing or changing
+`APP_KEY` makes existing stored client secrets unusable.
 
 ## Notes
 
-- `--trust-all-proxies` trusts every `X-Forwarded-*` header. Only enable it
-  behind a proxy that sanitizes those headers.
+- `--trust-all-proxies` trusts every `X-Forwarded-*` header (currently
+  `X-Forwarded-For` is used for rate limiting). Only enable it behind a proxy
+  that sanitizes those headers.
 - The rate limit is one shared per-IP bucket across the sensitive endpoints;
   `--rate-limit-per-minute 0` disables it.
 - Access tokens cannot be revoked before expiry (that is the point of JWKS

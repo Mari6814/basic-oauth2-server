@@ -38,12 +38,16 @@ path. The first key of a family signs; all asymmetric keys are published in
 - `--rsa-key` / `OAUTH_RSA_KEYS`
 - `--ec-p256-key` / `OAUTH_EC_P256_KEYS`
 - `--ec-p384-key` / `OAUTH_EC_P384_KEYS`
+- `--ec-p521-key` / `OAUTH_EC_P521_KEYS`
 - `--eddsa-key` / `OAUTH_EDDSA_KEYS`
 
 ## Notes
 
 - `--app-url` must be the URL clients use to reach the server.
-- `--trust-all-proxies` makes the server trust every `X-Forwarded-*` header.
-  Only use it behind a proxy that overwrites/cleans those headers.
+- The server refuses to start when a stored client uses an algorithm whose
+  key family is not configured.
+- `--trust-all-proxies` trusts `X-Forwarded-*` headers (currently
+  `X-Forwarded-For` is used for rate limiting). Only enable it behind a proxy
+  that overwrites/cleans those headers.
 - The rate limit is a shared per-IP bucket across the sensitive endpoints. Set
   `--rate-limit-per-minute 0` for integration suites.

@@ -464,6 +464,18 @@ class TestAuthCodesPrune:
         assert result == 1
 
 
+def test_env_bool_parses_false_values(monkeypatch) -> None:
+    """OAUTH_TRUST_ALL_PROXIES=0/false must not enable proxy trust."""
+    from basic_oauth2_server.cli import _env_bool
+
+    monkeypatch.setenv("OAUTH_TRUST_ALL_PROXIES", "0")
+    assert _env_bool("OAUTH_TRUST_ALL_PROXIES") is False
+    monkeypatch.setenv("OAUTH_TRUST_ALL_PROXIES", "false")
+    assert _env_bool("OAUTH_TRUST_ALL_PROXIES") is False
+    monkeypatch.setenv("OAUTH_TRUST_ALL_PROXIES", "true")
+    assert _env_bool("OAUTH_TRUST_ALL_PROXIES") is True
+
+
 def test_config_file_takes_precedence_over_environment(
     db: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

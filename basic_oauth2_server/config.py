@@ -229,6 +229,19 @@ class SigningKeys:
                 out.append((algorithm, key))
         return out
 
+    def is_empty(self) -> bool:
+        """Whether no key at all is configured."""
+        return not (
+            self.hs256
+            or self.hs384
+            or self.hs512
+            or self.rsa
+            or self.ec_p256
+            or self.ec_p384
+            or self.ec_p521
+            or self.eddsa
+        )
+
     @classmethod
     def from_values(
         cls,
