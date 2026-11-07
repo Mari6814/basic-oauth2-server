@@ -130,7 +130,7 @@ JWKS. Environment fallbacks use the plural names
 | --- | --- |
 | Config file (`config.toml`) | `$XDG_CONFIG_HOME/basic-oauth2-server/` |
 | SQLite database | `$XDG_DATA_HOME/basic-oauth2-server/oauth.db` |
-| Generated app key | `$XDG_STATE_HOME/basic-oauth2-server/app.key` |
+| Generated app key, server info | `$XDG_STATE_HOME/basic-oauth2-server/` |
 
 `OAUTH_CONFIG_DIR`, `OAUTH_DATA_DIR` and `OAUTH_STATE_DIR` override the
 directories. Configuration precedence is **CLI flag > config file >
