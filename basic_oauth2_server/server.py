@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import serialization
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from jws_algorithms import SymmetricAlgorithm
+from jws_algorithms import AsymmetricAlgorithm, SymmetricAlgorithm
 
 from basic_oauth2_server.config import ServerConfig
 from basic_oauth2_server.db import (
@@ -136,6 +136,15 @@ UserRepo = Annotated[UserRepository, Depends(get_user_repo)]
 TokenRepo = Annotated[TokenRepository, Depends(get_token_repo)]
 
 
+def _bearer_error(status_code: int, error: str, description: str) -> JSONResponse:
+    """Return an RFC 6750 bearer-token error response."""
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": error, "error_description": description},
+        headers={"WWW-Authenticate": f'Bearer error="{error}"'},
+    )
+
+
 def create_app(config: ServerConfig) -> FastAPI:
     """Create the FastAPI application with the given configuration."""
     app = FastAPI(title="Basic OAuth Server", version="0.1.0")
@@ -229,6 +238,114 @@ def create_app(config: ServerConfig) -> FastAPI:
         """Serve OAuth server metadata."""
         return JSONResponse(content=well_known_document)
 
+    @app.get("/.well-known/openid-configuration")
+    async def oidc_discovery_endpoint(app_config: ConfigDep) -> JSONResponse:
+        """Serve OpenID Connect discovery metadata."""
+        app_url = app_config.app_url
+        return JSONResponse(
+            content={
+                "issuer": app_url,
+                "authorization_endpoint": f"{app_url}/authorize",
+                "token_endpoint": f"{app_url}/oauth2/token",
+                "userinfo_endpoint": f"{app_url}/oidc/userinfo",
+                "jwks_uri": f"{app_url}/.well-known/jwks.json",
+                "response_types_supported": ["code"],
+                "grant_types_supported": [
+                    "authorization_code",
+                    "refresh_token",
+                    "client_credentials",
+                ],
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": [
+                    algorithm.name for algorithm in AsymmetricAlgorithm
+                ],
+                "scopes_supported": ["openid", "profile", "read", "write"],
+                "token_endpoint_auth_methods_supported": [
+                    "client_secret_basic",
+                    "client_secret_post",
+                    "none",
+                ],
+                "claims_supported": [
+                    "sub",
+                    "iss",
+                    "aud",
+                    "exp",
+                    "iat",
+                    "auth_time",
+                    "nonce",
+                    "at_hash",
+                    "preferred_username",
+                    "name",
+                ],
+                "code_challenge_methods_supported": ["S256"],
+            }
+        )
+
+    @app.get("/oidc/userinfo")
+    async def userinfo_endpoint(
+        request: Request,
+        app_config: ConfigDep,
+        client_repo: ClientRepo,
+    ) -> JSONResponse:
+        """Return claims for a valid access token with the openid scope."""
+        authorization = request.headers.get("authorization", "")
+        if not authorization.lower().startswith("bearer "):
+            return _bearer_error(401, "invalid_token", "Missing bearer token")
+        token = authorization[7:].strip()
+        decoded_token = decode_jwt_without_verification(token)
+        if decoded_token is None:
+            return _bearer_error(401, "invalid_token", "Malformed token")
+        header, claims = decoded_token
+        algorithm_name = header.get("alg")
+        token_client_id = claims.get("client_id")
+        if not isinstance(algorithm_name, str) or not isinstance(token_client_id, str):
+            return _bearer_error(401, "invalid_token", "Missing client")
+        client = client_repo.get(token_client_id)
+        if client is None or client.algorithm != algorithm_name:
+            return _bearer_error(401, "invalid_token", "Unknown client")
+        try:
+            algorithm = get_algorithm(client.algorithm)
+        except ValueError:
+            return _bearer_error(401, "invalid_token", "Unsupported algorithm")
+        material = app_config.signing_keys.get(algorithm)
+        if material is None:
+            return _bearer_error(401, "invalid_token", "No signing key")
+        if isinstance(algorithm, SymmetricAlgorithm):
+            verified = verify_jwt(
+                token,
+                algorithm=algorithm,
+                secret=material.value,
+                public_key=None,
+                issuer=app_config.app_url,
+            )
+        else:
+            try:
+                public_key = _derive_public_key(material.value)
+            except Exception:  # noqa: BLE001 - invalid key means an invalid token
+                return _bearer_error(401, "invalid_token", "Invalid key")
+            verified = verify_jwt(
+                token,
+                algorithm=algorithm,
+                secret=None,
+                public_key=public_key,
+                issuer=app_config.app_url,
+            )
+        if verified is None:
+            return _bearer_error(401, "invalid_token", "Invalid or expired token")
+        scopes = str(verified.get("scope", "")).split()
+        if "openid" not in scopes:
+            return _bearer_error(
+                403, "insufficient_scope", "The openid scope is required"
+            )
+        subject = verified.get("sub", "")
+        return JSONResponse(
+            content={
+                "sub": subject,
+                "preferred_username": subject,
+                "name": subject,
+            }
+        )
+
     @app.get("/authorize")
     async def authorize_endpoint(
         user: Annotated[HTTPBasicCredentials | None, Depends(authorize_security)],
@@ -244,6 +361,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         scope: Annotated[str | None, Query()] = None,
         audience: Annotated[str | None, Query()] = None,
         prompt: Annotated[str | None, Query()] = None,
+        nonce: Annotated[str | None, Query()] = None,
     ) -> JSONResponse:
         """Validate an authorization request and return consent payload."""
         prompts = _parse_prompts(prompt)
@@ -299,6 +417,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             state=state,
             config=app_config,
             client_repo=client_repo,
+            nonce=nonce,
         )
         return JSONResponse(
             content={
@@ -353,6 +472,8 @@ def create_app(config: ServerConfig) -> FastAPI:
             username=claims.username,
             consent_jti=claims.jti,
             token_repo=token_repo,
+            nonce=claims.nonce,
+            auth_time=claims.auth_time,
         )
         return RedirectResponse(url=redirect_url, status_code=302)
 

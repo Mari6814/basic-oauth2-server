@@ -33,6 +33,8 @@ class ConsentClaims:
     scope: str | None
     audience: str | None
     jti: str
+    nonce: str | None = None
+    auth_time: int | None = None
 
 
 def create_consent_token(
@@ -45,6 +47,7 @@ def create_consent_token(
     state: str,
     scope: str | None = None,
     audience: str | None = None,
+    nonce: str | None = None,
     expires_in: int = CONSENT_TOKEN_EXPIRES_IN,
     config: ServerConfig,
 ) -> str:
@@ -81,9 +84,12 @@ def create_consent_token(
         "code_challenge": code_challenge,
         "code_challenge_method": code_challenge_method,
         "state": state,
+        "auth_time": now,
         "aud": config.app_url,
         "iss": config.app_url,
     }
+    if nonce is not None:
+        claims["nonce"] = nonce
     if scope is not None:
         claims["scope"] = scope
     if audience is not None:
@@ -134,6 +140,8 @@ def verify_consent_token(token: str, config: ServerConfig) -> ConsentClaims:
             scope=claims.get("scope"),
             audience=claims.get("audience"),
             jti=claims["jti"],
+            nonce=claims.get("nonce"),
+            auth_time=claims.get("auth_time"),
         )
     except KeyError as exc:
         raise InvalidRequestException(f"Consent token missing claim: {exc}") from exc

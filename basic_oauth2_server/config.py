@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from jws_algorithms import AsymmetricAlgorithm
 from .utils import decode_prefixed_utf8
 
-APP_NAME = "basic-oauth2-server"
+APP_NAME = "basic-oauth2-server-py"
 
 
 @dataclass(frozen=True)

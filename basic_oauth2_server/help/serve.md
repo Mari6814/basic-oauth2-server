@@ -51,3 +51,8 @@ path. The first key of a family signs; all asymmetric keys are published in
   that overwrites/cleans those headers.
 - The rate limit is a shared per-IP bucket across the sensitive endpoints. Set
   `--rate-limit-per-minute 0` for integration suites.
+- `APP_KEY`: if unset, a key is generated and stored in the XDG state directory.
+  Keep it; stored client secrets are bound to it.
+- On `/authorize` the user authenticates with HTTP Basic auth. `prompt=none`
+  redirects with `login_required` instead of challenging; `prompt=login` forces
+  a challenge.

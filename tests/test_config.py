@@ -188,7 +188,7 @@ class TestEnsureAppKey:
         captured = capsys.readouterr()
         assert f"APP_KEY={key}" in captured.out
         assert "WARNING" in captured.err
-        key_file = tmp_path / "basic-oauth2-server" / "app.key"
+        key_file = tmp_path / "basic-oauth2-server-py" / "app.key"
         assert key_file.read_text() == key
         assert key_file.stat().st_mode & 0o777 == 0o600
 

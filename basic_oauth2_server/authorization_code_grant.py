@@ -31,6 +31,7 @@ def handle_authorize(
     state: str,
     config: ServerConfig,
     client_repo: ClientRepository,
+    nonce: str | None = None,
 ) -> dict[
     Literal[
         "type",
@@ -108,6 +109,14 @@ def handle_authorize(
                 state=state,
             )
 
+    if scope and "openid" in scope and not client.oidc:
+        raise AuthorizationRedirectException(
+            redirect_uri=redirect_uri,
+            error="invalid_scope",
+            description="The openid scope requires an OIDC-enabled client",
+            state=state,
+        )
+
     consent_token = create_consent_token(
         username=authorized_username,
         client_id=client_id,
@@ -117,6 +126,7 @@ def handle_authorize(
         state=state,
         scope=" ".join(scope) if scope else None,
         audience=audience,
+        nonce=nonce,
         config=config,
     )
 
@@ -144,6 +154,8 @@ def handle_authorize_confirm(
     username: str,
     consent_jti: str,
     token_repo: TokenRepository,
+    nonce: str | None = None,
+    auth_time: int | None = None,
 ) -> str:
     """Create an authorization code and redirect to the client.
 
@@ -163,6 +175,8 @@ def handle_authorize_confirm(
         code_challenge_method=code_challenge_method,
         consent_jti=consent_jti,
         expires_in=600,
+        nonce=nonce,
+        auth_time=auth_time,
     )
     redirect_url = f"{redirect_uri}?{urlencode({'code': code, 'state': state})}"
     logger.info(
@@ -260,6 +274,16 @@ def handle_authorization_code(
         scopes=scopes,
         audience=auth_code_audience,
     )
+    id_token = None
+    if scopes and "openid" in scopes:
+        id_token = token_repo.issue_id_token(
+            client=client,
+            subject=user_id,
+            nonce=auth_code.nonce,
+            auth_time=auth_code.auth_time,
+            access_token=access_token,
+            scopes=scopes,
+        )
 
     client_repo.touch_last_used(client_id)
     token_repo.prune_authorization_codes()
@@ -274,6 +298,7 @@ def handle_authorization_code(
         "token_type": "Bearer",
         "expires_in": token_repo.token_expires_in,
         "refresh_token": refresh_token,
+        **({"id_token": id_token} if id_token else {}),
         **({"scope": " ".join(scopes)} if scopes else {}),
     }
 

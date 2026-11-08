@@ -481,7 +481,7 @@ def test_config_file_takes_precedence_over_environment(
 ) -> None:
     """A local config file wins over environment variables (CLI still wins)."""
     config_root = tmp_path / "config"
-    config_dir = config_root / "basic-oauth2-server"
+    config_dir = config_root / "basic-oauth2-server-py"
     config_dir.mkdir(parents=True)
     (config_dir / "config.toml").write_text(
         "port = 4321\nhost = \"127.0.0.2\"\n", encoding="utf-8"

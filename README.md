@@ -5,9 +5,17 @@
 Sometimes you just need a quick and easy way to spin up an OAuth 2.0
 authorization server for testing, development or prototyping. I built this to
 get more familiar with the OAuth 2.0 spec and to have a simple tool for local
-development that I actually understand, because I wrote it. There is no
-frontend: users authenticate with HTTP Basic auth directly on `/authorize`, and
-clients can be confidential (PKCE + client secret) or public (PKCE only).
+development that I actually understand, because I wrote it.
+
+In integration tests of other systems I frequently test auth, and installing
+Keycloak and setting it up in integration pipelines was too much work and too
+slow. Instead of relying on an agent to produce a fully fake (though ultra
+lightweight) OAuth2/OIDC server, I made this so the process is more structured
+and tested, yet still lightweight.
+
+There is no frontend: users authenticate with HTTP Basic auth directly on
+`/authorize`. Clients can be confidential (PKCE + client secret) or public
+(PKCE only).
 
 ## Installation
 
@@ -19,30 +27,51 @@ uv tool install basic-oauth2-server
 
 ## Quickstart
 
+### Basic HMAC setup
+
 ```bash
 # 1. Create a user. The password is read from stdin (or prompted on a terminal).
-#    In scripts: printf 'secret\n' | basic-oauth2-server users create --username alice
 basic-oauth2-server users create --username alice
 
 # 2. Create a client. The client secret is generated and printed once.
 basic-oauth2-server clients create --client-id app \
-  --scope read --redirect-uri http://localhost:8080/callback
-#    export the printed value:
-export OAUTH_CLIENT_SECRET=...
+  --redirect-uri http://localhost:8080/callback
 
-# 3. Start the server with at least one signing key.
+# 3. Start the server with a signing key.
 basic-oauth2-server serve --hs256-signing-secret dev=base64:c2lnbmtleQ==
 
-# 4. Request a token (use the OAUTH_CLIENT_SECRET printed in step 2).
+# 4. Request a token.
 curl http://localhost:8080/oauth2/token \
-  -u "app:$OAUTH_CLIENT_SECRET" \
-  -d grant_type=client_credentials \
-  -d scope=read
+  -u "app:<printed-client-secret>" \
+  -d grant_type=client_credentials
 ```
 
-For the authorization-code flow, open `/authorize` with the user's Basic
-credentials, confirm the returned consent token, then exchange the code at
-`/oauth2/token` with the PKCE verifier.
+### EdDSA keys from files
+
+```bash
+basic-oauth2-server serve --eddsa-key eddsa=/path/to/private-key.pem
+# For testing you can also inline the key: --eddsa-key eddsa=base64:...
+```
+
+The same `id=value` syntax works for every key family:
+`--hs256-signing-secret`, `--hs384-signing-secret`, `--hs512-signing-secret`,
+`--rsa-key`, `--ec-p256-key`, `--ec-p384-key`, `--ec-p521-key`, `--eddsa-key`.
+The first key of a family signs; all asymmetric keys are published through
+JWKS.
+
+### OIDC client
+
+```bash
+basic-oauth2-server clients create --client-id oidc-app \
+  --algorithm RS256 --oidc --scope openid --scope profile \
+  --redirect-uri http://localhost:3000/callback
+
+basic-oauth2-server serve --rsa-key main=/path/to/rsa-private-key.pem
+```
+
+OIDC clients use the discovery document at `/.well-known/openid-configuration`
+and the userinfo endpoint at `/oidc/userinfo`. The `openid` scope requires a
+client created with `--oidc`, and ID tokens require an asymmetric algorithm.
 
 ## CLI overview
 
@@ -57,9 +86,8 @@ basic-oauth2-server <command> [options]
   help        Detailed help pages for every command
 ```
 
-Use `basic-oauth2-server help [command] [subcommand]` for detailed pages with
-examples, or `basic-oauth2-server <command> --help` for the generated flag
-reference. Global options: `--db`, `--app-url`, `--app-key`, `--json`.
+Use `basic-oauth2-server help [command] [subcommand]` for details, or
+`basic-oauth2-server <command> --help` for the generated flag reference.
 
 ## HTTP API
 
@@ -71,85 +99,10 @@ reference. Global options: `--db`, `--app-url`, `--app-key`, `--json`.
 | `/oauth2/introspect` | POST | Inspect an access token (owner client only) |
 | `/oauth2/revoke` | POST | Revoke a refresh token |
 | `/.well-known/jwks.json` | GET | Public signing keys |
-| `/.well-known/oauth-authorization-server` | GET | Authorization server metadata |
+| `/.well-known/oauth-authorization-server` | GET | OAuth 2.0 server metadata |
+| `/.well-known/openid-configuration` | GET | OpenID Connect discovery |
+| `/oidc/userinfo` | GET | Claims for an OpenID Connect access token |
 | `/health` | GET | Liveness probe |
-
-### `/authorize` and `prompt`
-
-The user authenticates with HTTP Basic auth. Supported `prompt` values:
-
-- `none`: never show a challenge; missing/invalid credentials redirect with
-  `error=login_required` (and `state`). Cannot be combined with other values.
-- `login` / `select_account`: require credentials for this request; a missing
-  header yields `401` with `stale=true`.
-- `consent`: accepted; consent is always required.
-- Anything else: `400 invalid_request`.
-
-`/authorize` returns JSON with the validated parameters, a signed consent
-token and `confirm_url`. Posting `token` (or `consent_token`) to
-`/authorize/confirm` with the same Basic auth returns a `302` with `code` and
-`state`.
-
-Access tokens contain `iss`, `sub`, `aud` (when an audience is requested),
-`scope`, `azp`, `client_id`, `iat`, `exp` and `jti`.
-
-## Secret values
-
-Options that take secrets (client secrets, signing keys, private keys) use:
-
-| Form | Meaning |
-| --- | --- |
-| `base64:<value>` | Inline standard base64 (padding optional) |
-| `base64url:<value>` | Inline URL-safe base64 |
-| `hex:<value>` / `0x<value>` | Inline hexadecimal |
-| `-----BEGIN ...` | Inline PEM |
-| `-` | Read one line from stdin (client secret options) |
-| anything else | **File path** containing the raw secret |
-
-Plain inline text is not accepted, and there is no `@` prefix: file paths are
-the default so shell autocompletion works. Secret files are read verbatim;
-use `printf` rather than `echo` if the trailing newline matters.
-`APP_KEY` accepts `base64:...`, a file path, or raw text of at least 32 bytes.
-Passwords are literal strings.
-
-Signing keys are configured as `id=value` entries:
-
-```bash
---hs256-signing-secret key1=base64:secret,key2=base64:secret2
---rsa-key id1=/path/to/key1.pem,id2=base64:...
-```
-
-The first key of a family signs; all asymmetric keys are published through
-JWKS. Environment fallbacks use the plural names
-(`OAUTH_HS256_SIGNING_SECRETS`, `OAUTH_RSA_KEYS`, `OAUTH_EC_P256_KEYS`,
-`OAUTH_EC_P384_KEYS`, `OAUTH_EC_P521_KEYS`, `OAUTH_EDDSA_KEYS`).
-
-## XDG storage
-
-| Purpose | Location |
-| --- | --- |
-| Config file (`config.toml`) | `$XDG_CONFIG_HOME/basic-oauth2-server/` |
-| SQLite database | `$XDG_DATA_HOME/basic-oauth2-server/oauth.db` |
-| Generated app key, server info | `$XDG_STATE_HOME/basic-oauth2-server/` |
-
-`OAUTH_CONFIG_DIR`, `OAUTH_DATA_DIR` and `OAUTH_STATE_DIR` override the
-directories. Configuration precedence is **CLI flag > config file >
-environment variable > default**.
-
-When `APP_KEY` is not provided, a key is generated, stored with `0600`
-permissions in the state directory and printed once. Losing or changing
-`APP_KEY` makes existing stored client secrets unusable.
-
-## Notes
-
-- `--trust-all-proxies` trusts every `X-Forwarded-*` header (currently
-  `X-Forwarded-For` is used for rate limiting). Only enable it behind a proxy
-  that sanitizes those headers.
-- The rate limit is one shared per-IP bucket across the sensitive endpoints;
-  `--rate-limit-per-minute 0` disables it.
-- Access tokens cannot be revoked before expiry (that is the point of JWKS
-  verification in other services). A failed authorization-code exchange
-  consumes the code as PKCE brute-force protection.
 
 ## Development
 

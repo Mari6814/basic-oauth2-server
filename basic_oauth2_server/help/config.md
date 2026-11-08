@@ -12,3 +12,6 @@ basic-oauth2-server config <paths|show|init>
 
 Configuration precedence: CLI flag > config file > environment variable >
 default.
+
+Files live under the XDG config, data and state directories; `config paths`
+prints every location.

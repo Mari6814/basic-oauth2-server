@@ -23,5 +23,8 @@ basic-oauth2-server clients create --client-id web --client-secret ./client-secr
 
 Use `--client-secret -` to read the secret from stdin.
 
+`--oidc` enables OpenID Connect for the client. It requires at least one
+`--redirect-uri` and an asymmetric `--algorithm` (RS*, PS*, ES* or EdDSA).
+
 The client's `--algorithm` selects which server signing key family is needed
 (HS256, RS256, ES256, EdDSA, ...). Start the server with the matching key.

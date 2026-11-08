@@ -31,7 +31,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from basic_oauth2_server.config import ServerConfig, get_app_key
 from basic_oauth2_server.exceptions import InvalidGrantException
-from basic_oauth2_server.jwt import Algorithm, create_access_token, get_algorithm
+from basic_oauth2_server.jwt import Algorithm, create_access_token, create_jwt, get_algorithm
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,8 @@ class Client(TimestampMixin, Base):
     # The client chooses based on their verification capabilities.
     # TODO: Does sqlalchmey support Mapped of Enums? A string doesn't feel too nice.
     algorithm: Mapped[str] = mapped_column(String(20), default="HS256")
+    # Whether OpenID Connect is enabled for this client.
+    oidc: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Comma-separated list of allowed scopes.
     scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Comma-separated list of allowed audiences.
@@ -196,6 +198,8 @@ class AuthorizationCode(TimestampMixin, Base):
     code_challenge_method: Mapped[str] = mapped_column(
         String(10), default="S256", nullable=False
     )
+    nonce: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth_time: Mapped[int | None] = mapped_column(nullable=True)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -285,6 +289,7 @@ class ClientRepository:
         audiences: list[str] | None = None,
         redirect_uris: list[str] | None = None,
         title: str | None = None,
+        oidc: bool = False,
     ) -> Client:
         """Create and persist a new OAuth client.
 
@@ -302,6 +307,7 @@ class ClientRepository:
             client_id=client_id,
             title=title or client_id,
             algorithm=algorithm.name,
+            oidc=oidc,
             scopes=",".join(scopes) if scopes else None,
             audiences=",".join(audiences) if audiences else None,
             redirect_uris=",".join(redirect_uris) if redirect_uris else None,
@@ -423,6 +429,8 @@ class TokenRepository:
         consent_jti: str,
         code_challenge_method: str = "S256",
         expires_in: int = 600,
+        nonce: str | None = None,
+        auth_time: int | None = None,
     ) -> str:
         """Create and persist a new authorization code.
 
@@ -447,6 +455,8 @@ class TokenRepository:
             state=state,
             code_challenge=code_challenge,
             code_challenge_method=code_challenge_method,
+            nonce=nonce,
+            auth_time=auth_time,
             expires_at=expires_at,
             consent_jti=consent_jti,
         )
@@ -609,6 +619,48 @@ class TokenRepository:
             client.algorithm,
         )
         return token
+
+    def issue_id_token(
+        self,
+        client: Client,
+        subject: str,
+        nonce: str | None,
+        auth_time: int | None,
+        access_token: str,
+        scopes: list[str] | None,
+    ) -> str:
+        """Create an OpenID Connect ID token for an authorization-code exchange."""
+        algorithm = get_algorithm(client.algorithm)
+        if isinstance(algorithm, SymmetricAlgorithm):
+            raise ValueError(
+                "OpenID Connect requires an asymmetric signing algorithm"
+            )
+        private_key, kid = self._config.load_private_key(algorithm)
+        now = int(datetime.now(timezone.utc).timestamp())
+        digest = hashlib.sha256(access_token.encode("ascii")).digest()
+        at_hash = base64.urlsafe_b64encode(digest[:16]).rstrip(b"=").decode("ascii")
+        claims: dict[str, object] = {
+            "iss": self._config.app_url,
+            "sub": subject,
+            "aud": client.client_id,
+            "azp": client.client_id,
+            "iat": now,
+            "exp": now + 300,
+            "auth_time": auth_time or now,
+            "at_hash": at_hash,
+            "jti": secrets.token_urlsafe(16),
+        }
+        if nonce is not None:
+            claims["nonce"] = nonce
+        if scopes and "profile" in scopes:
+            claims["preferred_username"] = subject
+            claims["name"] = subject
+        return create_jwt(
+            claims=claims,
+            algorithm=algorithm,
+            private_key=private_key,
+            kid=kid,
+        )
 
     def issue_refresh_token(
         self,

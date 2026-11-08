@@ -159,7 +159,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument(
         "--app-key",
         default=None,
-        help="Application key (default: APP_KEY or a generated XDG state file)",
+        help="Application key (base64:, file path, or raw text; default: APP_KEY or a generated XDG state file)",
     )
     parser.add_argument(
         "--json",
@@ -219,7 +219,7 @@ def main(args: list[str] | None = None) -> int:
         serve_parser.add_argument(
             option,
             default=_env(env_name),
-            help=f"{description} as id=secret,id2=secret2 [env: {env_name}]",
+            help=f"{description} as id=secret,id2=secret2 (value: file path or base64:/hex: inline) [env: {env_name}]",
         )
 
     # clients command
@@ -243,6 +243,11 @@ def main(args: list[str] | None = None) -> int:
         "--public",
         action="store_true",
         help="Create a public PKCE client without a client-auth secret",
+    )
+    create_parser.add_argument(
+        "--oidc",
+        action="store_true",
+        help="Enable OpenID Connect (requires an asymmetric algorithm and a redirect URI)",
     )
     create_parser.add_argument("-c", "--scope", dest="scopes", action="append")
     create_parser.add_argument("-u", "--aud", "--audience", dest="audiences", action="append")
@@ -397,6 +402,19 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
     if args.clients_command == "create":
         algorithm = get_algorithm(args.algorithm)
         client_id = args.client_id or str(uuid.uuid4())
+        if args.oidc:
+            if not args.redirect_uris:
+                print(
+                    "Error: --oidc requires at least one --redirect-uri",
+                    file=sys.stderr,
+                )
+                return 1
+            if algorithm.name.startswith("HS"):
+                print(
+                    "Error: --oidc requires an asymmetric signing algorithm",
+                    file=sys.stderr,
+                )
+                return 1
 
         if args.public:
             if args.client_secret:
@@ -424,6 +442,7 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
                 audiences=_flatten(args.audiences) or None,
                 redirect_uris=args.redirect_uris or None,
                 title=args.title,
+                oidc=args.oidc,
             )
 
         if getattr(args, "json", False):
