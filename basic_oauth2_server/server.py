@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import serialization
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from jws_algorithms import AsymmetricAlgorithm, SymmetricAlgorithm
+from jws_algorithms import SymmetricAlgorithm
 
 from basic_oauth2_server.config import ServerConfig
 from basic_oauth2_server.db import (
@@ -242,6 +242,10 @@ def create_app(config: ServerConfig) -> FastAPI:
     async def oidc_discovery_endpoint(app_config: ConfigDep) -> JSONResponse:
         """Serve OpenID Connect discovery metadata."""
         app_url = app_config.app_url
+        signing_algorithms = []
+        for algorithm, _ in app_config.signing_keys.entries():
+            if algorithm.name not in signing_algorithms:
+                signing_algorithms.append(algorithm.name)
         return JSONResponse(
             content={
                 "issuer": app_url,
@@ -256,9 +260,7 @@ def create_app(config: ServerConfig) -> FastAPI:
                     "client_credentials",
                 ],
                 "subject_types_supported": ["public"],
-                "id_token_signing_alg_values_supported": [
-                    algorithm.name for algorithm in AsymmetricAlgorithm
-                ],
+                "id_token_signing_alg_values_supported": signing_algorithms,
                 "scopes_supported": ["openid", "profile", "read", "write"],
                 "token_endpoint_auth_methods_supported": [
                     "client_secret_basic",
@@ -338,13 +340,11 @@ def create_app(config: ServerConfig) -> FastAPI:
                 403, "insufficient_scope", "The openid scope is required"
             )
         subject = verified.get("sub", "")
-        return JSONResponse(
-            content={
-                "sub": subject,
-                "preferred_username": subject,
-                "name": subject,
-            }
-        )
+        content = {"sub": subject}
+        if "profile" in scopes:
+            content["preferred_username"] = subject
+            content["name"] = subject
+        return JSONResponse(content=content)
 
     @app.get("/authorize")
     async def authorize_endpoint(
@@ -619,14 +619,18 @@ def _render_oauth_error(
 
 def _validate_client_algorithms(config: ServerConfig) -> None:
     """Fail fast when a stored client needs a signing key that is not configured."""
+    missing = []
     with database.connect() as db:
         for client in ClientRepository(db).list():
             algorithm = get_algorithm(client.algorithm)
             if config.signing_keys.get(algorithm) is None:
-                raise ValueError(
-                    f"Client '{client.client_id}' uses {algorithm.name} but no key is "
-                    "configured; start the server with the matching key option"
-                )
+                missing.append(f"{client.client_id} ({algorithm.name})")
+    if missing:
+        raise ValueError(
+            "Clients require signing keys that are not configured: "
+            + ", ".join(missing)
+            + "; provide the keys or use a separate --db"
+        )
 
 
 def run_server(config: ServerConfig) -> None:  # pragma: no cover
@@ -674,10 +678,24 @@ def run_server(config: ServerConfig) -> None:  # pragma: no cover
     os.chmod(info_file, 0o600)
     print(f"Starting OAuth server on http://{config.host}:{config.port}")
     server = uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port))
+
+    import signal
+
+    def _cleanup_signal(signum: int, _frame: object) -> None:
+        info_file.unlink(missing_ok=True)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    previous_handlers = {
+        sig: signal.signal(sig, _cleanup_signal)
+        for sig in (signal.SIGTERM, signal.SIGINT)
+    }
     try:
         server.run(sockets=[sock])
     finally:
         info_file.unlink(missing_ok=True)
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
 
 
 def _authenticate_client(
@@ -704,7 +722,9 @@ def _authenticate_client(
     if not effective_client_secret or not client.verify_client_secret(
         effective_client_secret
     ):
-        raise InvalidClientException("Client authentication failed")
+        raise InvalidClientException(
+            "Client authentication failed (check the client secret and APP_KEY)"
+        )
     return client
 
 

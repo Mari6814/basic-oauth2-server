@@ -203,7 +203,9 @@ def _authenticate_client(
             raise InvalidClientException("Public clients cannot use this grant type")
         return client
     if not client_secret or not client.verify_client_secret(client_secret):
-        raise InvalidClientException("Client authentication failed")
+        raise InvalidClientException(
+            "Client authentication failed (check the client secret and APP_KEY)"
+        )
     return client
 
 

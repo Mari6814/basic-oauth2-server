@@ -335,7 +335,7 @@ class ClientRepository:
         """Delete a client by ID. Returns True if deleted, False if not found."""
         client = self._db._session.get(Client, client_id)
         if client is None:
-            logger.warning("Client not found for deletion: %s", client_id)
+            logger.debug("Client not found for deletion: %s", client_id)
             return False
         self._db._session.delete(client)
         self._db._session.commit()
@@ -384,7 +384,7 @@ class UserRepository:
         """Delete a user by username. Returns True if deleted, False if not found."""
         user = self._db._session.get(User, username)
         if user is None:
-            logger.warning("User not found for deletion: %s", username)
+            logger.debug("User not found for deletion: %s", username)
             return False
         self._db._session.delete(user)
         self._db._session.commit()
@@ -395,7 +395,7 @@ class UserRepository:
         """Update a user's password. Returns True if updated, False if the user was not found."""
         user = self._db._session.get(User, username)
         if user is None:
-            logger.warning("User not found for password update: %s", username)
+            logger.debug("User not found for password update: %s", username)
             return False
         user.set_password(password)
         user.updated_at = datetime.now(timezone.utc)

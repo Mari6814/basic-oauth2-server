@@ -12,4 +12,5 @@ format:
 serve:
 	uv run -m basic_oauth2_server serve \
 		 --port 8080 \
-		 --host 127.0.0.1
+		 --host 127.0.0.1 \
+		 --hs256-signing-secret dev=base64:c2lnbmtleQ==

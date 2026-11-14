@@ -107,6 +107,22 @@ class FileConfig:
             raise ValueError(
                 f"Unknown configuration keys in {path}: {', '.join(sorted(unknown))}"
             )
+        for name in (
+            "port",
+            "admin_port",
+            "token_expires_in",
+            "refresh_token_expires_in",
+            "rate_limit_per_minute",
+        ):
+            value = data.get(name)
+            if value is not None and (
+                not isinstance(value, int) or isinstance(value, bool)
+            ):
+                raise ValueError(f"{name} must be an integer in {path}")
+        for name in ("app_url", "host", "db_path"):
+            value = data.get(name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name} must be a string in {path}")
         return cls(**data)
 
     @classmethod

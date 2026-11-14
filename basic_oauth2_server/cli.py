@@ -159,7 +159,7 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument(
         "--app-key",
         default=None,
-        help="Application key (base64:, file path, or raw text; default: APP_KEY or a generated XDG state file)",
+        help="Application key (base64:, file path, or raw text) [env: APP_KEY]",
     )
     parser.add_argument(
         "--json",
@@ -229,7 +229,13 @@ def main(args: list[str] | None = None) -> int:
     create_parser = _add_parser(clients_subparsers, "create", help="Create a new client")
     create_parser.add_argument("-i", "--id", "--client-id", dest="client_id", default=None)
     create_parser.add_argument("-t", "--title", dest="title", default=None)
-    create_parser.add_argument("-s", "--client-secret", dest="client_secret", default=None)
+    create_parser.add_argument(
+        "-s",
+        "--client-secret",
+        dest="client_secret",
+        default=None,
+        help="Client secret: file path, base64:/hex: inline, or - for stdin (generated if omitted)",
+    )
     create_parser.add_argument(
         "-a",
         "--alg",
@@ -300,6 +306,14 @@ def main(args: list[str] | None = None) -> int:
         parser.print_help()
         return 1
 
+    if parsed.command == "help":
+        try:
+            print(_help_page(parsed.topic))
+        except ValueError as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        return 0
+
     paths = AppPaths.discover()
     paths.ensure_dirs()
     try:
@@ -343,7 +357,8 @@ def _cmd_serve(args, paths: AppPaths, file_config: FileConfig) -> int:
 
     host = _pick(args.host, file_config.host, "OAUTH_HOST", "127.0.0.1")
     port = _pick(args.port, file_config.port, "OAUTH_PORT", 8080, int)
-    app_url = _app_url(args, file_config, f"http://{host}:{port}")
+    issuer_host = "localhost" if host in ("0.0.0.0", "::") else host
+    app_url = _app_url(args, file_config, f"http://{issuer_host}:{port}").rstrip("/") or "http://localhost"
     db_path = _db_path(args, file_config, paths)
 
     signing_keys = SigningKeys.from_values(
@@ -387,7 +402,6 @@ def _cmd_serve(args, paths: AppPaths, file_config: FileConfig) -> int:
         trust_all_proxies=args.trust_all_proxies,
     )
 
-    print(f"Starting OAuth server on {config.host}:{config.port}")
     run_server(config)
     return 0
 
@@ -623,7 +637,10 @@ def _cmd_auth_codes(args, paths: AppPaths, file_config: FileConfig) -> int:
                 db, ServerConfig(db_path=db_path)
             ).prune_authorization_codes()
         noun = "row" if deleted == 1 else "rows"
-        print(f"Pruned {deleted} authorization code {noun}.")
+        if getattr(args, "json", False):
+            print(json.dumps({"pruned": deleted}, indent=2))
+        else:
+            print(f"Pruned {deleted} authorization code {noun}.")
         return 0
     return 0
 

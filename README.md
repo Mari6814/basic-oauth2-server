@@ -25,6 +25,8 @@ pip install basic-oauth2-server
 uv tool install basic-oauth2-server
 ```
 
+Requires Python 3.12+.
+
 ## Quickstart
 
 ### Basic HMAC setup
@@ -62,6 +64,8 @@ JWKS.
 ### OIDC client
 
 ```bash
+basic-oauth2-server users create --username alice
+
 basic-oauth2-server clients create --client-id oidc-app \
   --algorithm RS256 --oidc --scope openid --scope profile \
   --redirect-uri http://localhost:3000/callback
@@ -69,9 +73,13 @@ basic-oauth2-server clients create --client-id oidc-app \
 basic-oauth2-server serve --rsa-key main=/path/to/rsa-private-key.pem
 ```
 
-OIDC clients use the discovery document at `/.well-known/openid-configuration`
-and the userinfo endpoint at `/oidc/userinfo`. The `openid` scope requires a
-client created with `--oidc`, and ID tokens require an asymmetric algorithm.
+The flow is: `GET /authorize` with the user's Basic credentials, confirm the
+consent token at `/authorize/confirm` (same Basic credentials), then exchange
+the code at `/oauth2/token`. PKCE is required; confidential clients also
+authenticate at the token endpoint. OIDC clients use the discovery document at
+`/.well-known/openid-configuration` and the userinfo endpoint at
+`/oidc/userinfo`. The `openid` scope requires a client created with `--oidc`,
+and ID tokens require an asymmetric algorithm.
 
 ## CLI overview
 
@@ -80,7 +88,7 @@ basic-oauth2-server <command> [options]
 
   serve       Start the OAuth server
   clients     Create, list and delete clients
-  users       Create, list, delete and update users
+  users       Create, list, delete and update user passwords
   auth-codes  Prune stored authorization codes
   config      Inspect XDG paths and the config file
   help        Detailed help pages for every command
@@ -107,8 +115,8 @@ Use `basic-oauth2-server help [command] [subcommand]` for details, or
 ## Development
 
 ```bash
-python -m pytest tests
-python -m ruff check basic_oauth2_server tests
+uv run pytest tests
+uv run ruff check basic_oauth2_server tests
 ```
 
 ## License
