@@ -357,7 +357,11 @@ def _cmd_serve(args, paths: AppPaths, file_config: FileConfig) -> int:
 
     host = _pick(args.host, file_config.host, "OAUTH_HOST", "127.0.0.1")
     port = _pick(args.port, file_config.port, "OAUTH_PORT", 8080, int)
-    issuer_host = "localhost" if host in ("0.0.0.0", "::") else host
+    issuer_host = (
+        "localhost"
+        if host in ("0.0.0.0", "::")
+        else f"[{host}]" if ":" in host else host
+    )
     app_url = _app_url(args, file_config, f"http://{issuer_host}:{port}").rstrip("/") or "http://localhost"
     db_path = _db_path(args, file_config, paths)
 

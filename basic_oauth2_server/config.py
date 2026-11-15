@@ -210,26 +210,44 @@ class SigningKeys:
     ec_p521: tuple[KeyMaterial, ...] = ()
     eddsa: tuple[KeyMaterial, ...] = ()
 
-    def get(self, algorithm) -> KeyMaterial | None:
-        """Return the first key used for signing with the given algorithm."""
+    def all_for(self, algorithm) -> tuple[KeyMaterial, ...]:
+        """All keys of the algorithm's family (for rotation-aware verification)."""
         name = algorithm.name
         if name == "HS256":
-            keys = self.hs256
-        elif name == "HS384":
-            keys = self.hs384
-        elif name == "HS512":
-            keys = self.hs512
-        elif name == "ES256":
-            keys = self.ec_p256
-        elif name == "ES384":
-            keys = self.ec_p384
-        elif name == "ES512":
-            keys = self.ec_p521
-        elif name == "EdDSA":
-            keys = self.eddsa
-        else:
-            keys = self.rsa
+            return self.hs256
+        if name == "HS384":
+            return self.hs384
+        if name == "HS512":
+            return self.hs512
+        if name == "ES256":
+            return self.ec_p256
+        if name == "ES384":
+            return self.ec_p384
+        if name == "ES512":
+            return self.ec_p521
+        if name == "EdDSA":
+            return self.eddsa
+        return self.rsa
+
+    def get(self, algorithm) -> KeyMaterial | None:
+        """Return the first key used for signing with the given algorithm."""
+        keys = self.all_for(algorithm)
         return keys[0] if keys else None
+
+    def asymmetric_algorithm_names(self) -> list[str]:
+        """Algorithms that can be used with the configured asymmetric keys."""
+        out: list[str] = []
+        if self.rsa:
+            out.extend(["RS256", "RS384", "RS512", "PS256", "PS384", "PS512"])
+        if self.ec_p256:
+            out.append("ES256")
+        if self.ec_p384:
+            out.append("ES384")
+        if self.ec_p521:
+            out.append("ES512")
+        if self.eddsa:
+            out.append("EdDSA")
+        return out
 
     def entries(self) -> list[tuple[AsymmetricAlgorithm, KeyMaterial]]:
         """All asymmetric keys, for JWKS generation."""

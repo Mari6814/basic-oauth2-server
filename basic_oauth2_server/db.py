@@ -46,6 +46,25 @@ def _ensure_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
+def _check_app_key(session: Session) -> None:
+    """Verify (or record) the APP_KEY fingerprint for this database."""
+    fingerprint = hashlib.sha256(get_app_key()).hexdigest()
+    row = session.get(Meta, "app_key_fingerprint")
+    if row is None:
+        session.add(Meta(key="app_key_fingerprint", value=fingerprint))
+        session.commit()
+    elif row.value != fingerprint:
+        raise ValueError(
+            "APP_KEY does not match the key this database was created with"
+        )
+
+
+def check_app_key() -> None:
+    """Verify APP_KEY against the database before starting the server."""
+    with database.connect() as db:
+        _check_app_key(db._session)
+
+
 class Base(DeclarativeBase):
     """Base class for SQLAlchemy models."""
 
@@ -175,6 +194,15 @@ class User(TimestampMixin, Base):
 
 
 Index("ix_users_username", User.username, unique=True)
+
+
+class Meta(Base):
+    """Small key/value metadata table (APP_KEY fingerprint)."""
+
+    __tablename__ = "meta"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class AuthorizationCode(TimestampMixin, Base):
@@ -318,6 +346,7 @@ class ClientRepository:
             raise ValueError("client secret must not be empty")
         if self.get(client_id) is not None:
             raise ValueError(f"Client '{client_id}' already exists")
+        _check_app_key(self._db._session)
         if client_secret is not None:
             client.set_secret(client_secret)
 

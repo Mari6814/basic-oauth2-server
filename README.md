@@ -64,7 +64,7 @@ JWKS.
 ### OIDC client
 
 ```bash
-basic-oauth2-server users create --username alice
+basic-oauth2-server users create --username bob
 
 basic-oauth2-server clients create --client-id oidc-app \
   --algorithm RS256 --oidc --scope openid --scope profile \

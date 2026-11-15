@@ -19,6 +19,7 @@ from basic_oauth2_server.db import (
     DbSession,
     TokenRepository,
     UserRepository,
+    check_app_key,
     database,
     init_db,
 )
@@ -242,10 +243,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     async def oidc_discovery_endpoint(app_config: ConfigDep) -> JSONResponse:
         """Serve OpenID Connect discovery metadata."""
         app_url = app_config.app_url
-        signing_algorithms = []
-        for algorithm, _ in app_config.signing_keys.entries():
-            if algorithm.name not in signing_algorithms:
-                signing_algorithms.append(algorithm.name)
+        signing_algorithms = app_config.signing_keys.asymmetric_algorithm_names()
         return JSONResponse(
             content={
                 "issuer": app_url,
@@ -312,26 +310,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         material = app_config.signing_keys.get(algorithm)
         if material is None:
             return _bearer_error(401, "invalid_token", "No signing key")
-        if isinstance(algorithm, SymmetricAlgorithm):
-            verified = verify_jwt(
-                token,
-                algorithm=algorithm,
-                secret=material.value,
-                public_key=None,
-                issuer=app_config.app_url,
-            )
-        else:
-            try:
-                public_key = _derive_public_key(material.value)
-            except Exception:  # noqa: BLE001 - invalid key means an invalid token
-                return _bearer_error(401, "invalid_token", "Invalid key")
-            verified = verify_jwt(
-                token,
-                algorithm=algorithm,
-                secret=None,
-                public_key=public_key,
-                issuer=app_config.app_url,
-            )
+        verified = _verify_with_server_keys(app_config, algorithm, token)
         if verified is None:
             return _bearer_error(401, "invalid_token", "Invalid or expired token")
         scopes = str(verified.get("scope", "")).split()
@@ -661,6 +640,7 @@ def run_server(config: ServerConfig) -> None:  # pragma: no cover
             config = replace(config, app_url=parsed._replace(netloc=netloc).geturl())
 
     app = create_app(config)
+    check_app_key()
     _validate_client_algorithms(config)
 
     paths = AppPaths.discover()
@@ -759,31 +739,38 @@ def _get_active_token_claims(
     material = config.signing_keys.get(algorithm)
     if material is None:
         return None
-    if isinstance(algorithm, SymmetricAlgorithm):
-        verified_claims = verify_jwt(
-            token,
-            algorithm=algorithm,
-            secret=material.value,
-            public_key=None,
-            issuer=config.app_url,
-        )
-    else:
-        try:
-            public_key = _derive_public_key(material.value)
-        except Exception:
-            return None
-        verified_claims = verify_jwt(
-            token,
-            algorithm=algorithm,
-            secret=None,
-            public_key=public_key,
-            issuer=config.app_url,
-        )
-
-    return verified_claims
+    return _verify_with_server_keys(config, algorithm, token)
 
 
 def _derive_public_key(private_key: bytes) -> Any:
     """Derive a public key object from PEM-encoded private key bytes."""
     loaded_private_key = serialization.load_pem_private_key(private_key, password=None)
     return loaded_private_key.public_key()
+
+
+def _verify_with_server_keys(config: ServerConfig, algorithm, token: str):
+    """Try every configured key of the algorithm family (key rotation)."""
+    for material in config.signing_keys.all_for(algorithm):
+        if isinstance(algorithm, SymmetricAlgorithm):
+            verified = verify_jwt(
+                token,
+                algorithm=algorithm,
+                secret=material.value,
+                public_key=None,
+                issuer=config.app_url,
+            )
+        else:
+            try:
+                public_key = _derive_public_key(material.value)
+            except Exception:  # noqa: BLE001 - invalid key means an invalid token
+                continue
+            verified = verify_jwt(
+                token,
+                algorithm=algorithm,
+                secret=None,
+                public_key=public_key,
+                issuer=config.app_url,
+            )
+        if verified is not None:
+            return verified
+    return None
