@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 from jws_algorithms import AsymmetricAlgorithm, SymmetricAlgorithm
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import __version__
 from .config import AppPaths, FileConfig, ServerConfig, SigningKeys, ensure_app_key
@@ -345,7 +346,7 @@ def main(args: list[str] | None = None) -> int:
         if parsed.command == "help":
             print(_help_page(parsed.topic))
             return 0
-    except (ValueError, FileNotFoundError, OSError) as error:
+    except (ValueError, FileNotFoundError, OSError, OverflowError, SQLAlchemyError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0

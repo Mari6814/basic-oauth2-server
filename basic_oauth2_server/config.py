@@ -329,6 +329,8 @@ class ServerConfig:
     def __post_init__(self) -> None:
         """Validate fields that affect token claim correctness."""
         _validate_app_url(self.app_url)
+        if not 0 <= self.port <= 65535:
+            raise ValueError("port must be between 0 and 65535")
 
     def load_private_key(self, algorithm) -> tuple[bytes, str]:
         """Return the configured private key and key id for an algorithm."""
