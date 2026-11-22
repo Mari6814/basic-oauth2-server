@@ -325,10 +325,7 @@ def main(args: list[str] | None = None) -> int:
 
     if parsed.app_key:
         os.environ["APP_KEY"] = parsed.app_key
-    needs_app_key = parsed.command == "serve" or (
-        parsed.command == "clients"
-        and getattr(parsed, "clients_command", None) == "create"
-    )
+    needs_app_key = parsed.command == "serve"
     if needs_app_key:
         ensure_app_key(paths)
 

@@ -29,7 +29,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from basic_oauth2_server.config import ServerConfig, get_app_key
+from basic_oauth2_server.config import ServerConfig
 from basic_oauth2_server.exceptions import InvalidGrantException
 from basic_oauth2_server.jwt import Algorithm, create_access_token, create_jwt, get_algorithm
 
@@ -44,25 +44,6 @@ def _token_hash(value: str) -> str:
 def _ensure_utc(value: datetime) -> datetime:
     """Treat naive SQLite datetimes as UTC."""
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-
-
-def _check_app_key(session: Session) -> None:
-    """Verify (or record) the APP_KEY fingerprint for this database."""
-    fingerprint = hashlib.sha256(get_app_key()).hexdigest()
-    row = session.get(Meta, "app_key_fingerprint")
-    if row is None:
-        session.add(Meta(key="app_key_fingerprint", value=fingerprint))
-        session.commit()
-    elif row.value != fingerprint:
-        raise ValueError(
-            "APP_KEY does not match the key this database was created with"
-        )
-
-
-def check_app_key() -> None:
-    """Verify APP_KEY against the database before starting the server."""
-    with database.connect() as db:
-        _check_app_key(db._session)
 
 
 class Base(DeclarativeBase):
@@ -121,12 +102,10 @@ class Client(TimestampMixin, Base):
         return self.client_secret is None
 
     def verify_client_secret(self, user_secret: str | bytes) -> bool:
-        """Verify that the provided secret matches the stored HMAC hash.
+        """Verify that the provided secret matches the stored SHA-256 hash.
 
         Accepts the secret as either a base64-encoded string (as returned by
         the CLI) or raw bytes. Returns True on a match, False otherwise.
-
-        TODO: The parameter str | bytes maybe should be expressed as a newtype instead of documentation.
         """
         if not self.client_secret:
             return False
@@ -138,18 +117,18 @@ class Client(TimestampMixin, Base):
                 decoded_secret = None
 
             if decoded_secret is not None:
-                decoded_mac = hmac.digest(get_app_key(), decoded_secret, "sha256").hex()
-                if hmac.compare_digest(self.client_secret, decoded_mac):
+                digest = hashlib.sha256(decoded_secret).hexdigest()
+                if hmac.compare_digest(self.client_secret, digest):
                     return True
 
             user_secret = user_secret.encode("utf-8")
 
-        mac = hmac.digest(get_app_key(), user_secret, "sha256").hex()
-        return hmac.compare_digest(self.client_secret, mac)
+        digest = hashlib.sha256(user_secret).hexdigest()
+        return hmac.compare_digest(self.client_secret, digest)
 
     def set_secret(self, secret: bytes) -> None:
-        """Compute and store HMAC-SHA256 of the client secret, keyed with APP_KEY."""
-        self.client_secret = hmac.digest(get_app_key(), secret, "sha256").hex()
+        """Store the SHA-256 hash of the client secret."""
+        self.client_secret = hashlib.sha256(secret).hexdigest()
 
     def get_scopes_list(self) -> list[str]:
         """Return scopes as a list."""
@@ -194,15 +173,6 @@ class User(TimestampMixin, Base):
 
 
 Index("ix_users_username", User.username, unique=True)
-
-
-class Meta(Base):
-    """Small key/value metadata table (APP_KEY fingerprint)."""
-
-    __tablename__ = "meta"
-
-    key: Mapped[str] = mapped_column(String(255), primary_key=True)
-    value: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class AuthorizationCode(TimestampMixin, Base):
@@ -346,7 +316,6 @@ class ClientRepository:
             raise ValueError("client secret must not be empty")
         if self.get(client_id) is not None:
             raise ValueError(f"Client '{client_id}' already exists")
-        _check_app_key(self._db._session)
         if client_secret is not None:
             client.set_secret(client_secret)
 

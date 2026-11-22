@@ -42,6 +42,7 @@ basic_oauth2_server = ["__pycache__/*", "*.pyc"]
 
 [dependency-groups]
 dev = [
+    "authlib>=1.6.0",
     "cryptography>=45.0.0",
     "httpx>=0.28.0",
     "pytest>=9.0.2",

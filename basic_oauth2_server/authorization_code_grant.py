@@ -204,7 +204,7 @@ def _authenticate_client(
         return client
     if not client_secret or not client.verify_client_secret(client_secret):
         raise InvalidClientException(
-            "Client authentication failed (check the client secret and APP_KEY)"
+            "Client authentication failed (check the client secret)"
         )
     return client
 

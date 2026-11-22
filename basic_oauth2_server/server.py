@@ -19,7 +19,6 @@ from basic_oauth2_server.db import (
     DbSession,
     TokenRepository,
     UserRepository,
-    check_app_key,
     database,
     init_db,
 )
@@ -640,7 +639,6 @@ def run_server(config: ServerConfig) -> None:  # pragma: no cover
             config = replace(config, app_url=parsed._replace(netloc=netloc).geturl())
 
     app = create_app(config)
-    check_app_key()
     _validate_client_algorithms(config)
 
     paths = AppPaths.discover()
@@ -703,7 +701,7 @@ def _authenticate_client(
         effective_client_secret
     ):
         raise InvalidClientException(
-            "Client authentication failed (check the client secret and APP_KEY)"
+            "Client authentication failed (check the client secret)"
         )
     return client
 
