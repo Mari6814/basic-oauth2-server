@@ -1,6 +1,7 @@
 """Tests for the command-line interface."""
 
 import os
+import io
 import secrets
 import base64
 import hashlib
@@ -505,3 +506,33 @@ def test_config_file_takes_precedence_over_environment(
 
     assert result == 0
     assert run_server.call_args.args[0].port == 5555
+
+
+class TestConfigCleanup:
+    def test_cleanup_aborts_by_default(
+        self, db: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        assert main(["--db", db, "config", "init"]) == 0
+        config_file = tmp_path / "config" / "basic-oauth2-server-py" / "config.toml"
+        assert config_file.exists()
+        monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+        assert main(["--db", db, "config", "cleanup"]) == 0
+        assert config_file.exists()
+        assert Path(db).exists()
+
+    def test_cleanup_yes_removes_everything(
+        self, db: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        assert main(["--db", db, "config", "init"]) == 0
+        config_file = tmp_path / "config" / "basic-oauth2-server-py" / "config.toml"
+        assert config_file.exists()
+        assert main(["--db", db, "config", "cleanup", "--yes"]) == 0
+        assert not config_file.exists()
+        assert not Path(db).exists()
+        assert not (tmp_path / "config" / "basic-oauth2-server-py").exists()

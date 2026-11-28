@@ -296,6 +296,15 @@ def main(args: list[str] | None = None) -> int:
     _add_parser(config_subparsers, "paths", help="Print XDG paths")
     _add_parser(config_subparsers, "show", help="Show the config file")
     _add_parser(config_subparsers, "init", help="Write a default config file")
+    cleanup_parser = _add_parser(
+        config_subparsers, "cleanup", help="Delete app database/config/state files"
+    )
+    cleanup_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Do not ask for confirmation",
+    )
 
     # help command
     help_parser = _add_parser(subparsers, "help", help="Show detailed help pages")
@@ -701,6 +710,51 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
             print(f"Error: {error}", file=sys.stderr)
             return 1
         print(f"Wrote {paths.config_file()}")
+        return 0
+    if args.config_command == "cleanup":
+        db_path = _db_path(args, file_config, paths)
+        targets = sorted(
+            {
+                path
+                for path in (
+                    paths.config_file(),
+                    Path(db_path),
+                    Path(f"{db_path}-wal"),
+                    Path(f"{db_path}-shm"),
+                    paths.app_key_file(),
+                    paths.state_dir / "server.json",
+                    paths.state_dir / "server.pid",
+                )
+                if path.is_file()
+            }
+        )
+        if not targets:
+            print("Nothing to clean up.")
+            return 0
+        print("The following files will be deleted:")
+        for path in targets:
+            print(f"  {path}")
+        if not args.yes:
+            answer = input("Continue? [y/N] ")
+            if answer.strip().lower() not in ("y", "yes"):
+                print("Aborted.")
+                return 0
+        removed: list[str] = []
+        for path in targets:
+            try:
+                path.unlink()
+                removed.append(str(path))
+            except OSError as error:
+                print(f"Could not remove '{path}': {error}", file=sys.stderr)
+        for directory in (paths.config_dir, paths.data_dir, paths.state_dir):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+        if getattr(args, "json", False):
+            print(json.dumps({"removed": removed}, indent=2))
+        else:
+            print(f"Removed {len(removed)} file(s).")
         return 0
     return 0
 
