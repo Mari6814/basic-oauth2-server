@@ -48,7 +48,7 @@ curl http://localhost:8080/oauth2/token \
   -d grant_type=client_credentials
 ```
 
-### EdDSA keys from files
+### Private keys for signing
 
 ```bash
 basic-oauth2-server serve --eddsa-key eddsa=/path/to/private-key.pem
