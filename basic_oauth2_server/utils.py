@@ -36,7 +36,7 @@ def decode_prefixed_utf8(value: str, allow_from_file: bool = False) -> bytes:
         padding_needed = (4 - len(encoded) % 4) % 4
         encoded_padded = encoded + ("=" * padding_needed)
         try:
-            return base64.urlsafe_b64decode(encoded_padded)
+            return base64.b64decode(encoded_padded, altchars=b"-_", validate=True)
         except Exception as e:
             raise ValueError(f"Invalid base64url encoding: {e}") from e
 
