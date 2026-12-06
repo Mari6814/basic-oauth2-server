@@ -85,6 +85,8 @@ class Client(TimestampMixin, Base):
     algorithm: Mapped[str] = mapped_column(String(20), default="HS256")
     # Whether OpenID Connect is enabled for this client.
     oidc: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Skip the consent screen (first-party apps).
+    skip_consent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Comma-separated list of allowed scopes.
     scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Comma-separated list of allowed audiences.
@@ -288,6 +290,7 @@ class ClientRepository:
         redirect_uris: list[str] | None = None,
         title: str | None = None,
         oidc: bool = False,
+        skip_consent: bool = False,
     ) -> Client:
         """Create and persist a new OAuth client.
 
@@ -306,6 +309,7 @@ class ClientRepository:
             title=title or client_id,
             algorithm=algorithm.name,
             oidc=oidc,
+            skip_consent=skip_consent,
             scopes=",".join(scopes) if scopes else None,
             audiences=",".join(audiences) if audiences else None,
             redirect_uris=",".join(redirect_uris) if redirect_uris else None,
@@ -400,6 +404,31 @@ class UserRepository:
         self._db._session.commit()
         logger.info("Password updated for user: %s", username)
         return True
+
+
+_DUMMY_PASSWORD_HASH: str | None = None
+
+
+def _dummy_password_hash() -> str:
+    """A cached bcrypt hash used to timebox unknown-user checks."""
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = bcrypt.hashpw(
+            hashlib.sha256(b"dummy-password").digest(), bcrypt.gensalt()
+        ).decode()
+    return _DUMMY_PASSWORD_HASH
+
+
+def verify_user_credentials(
+    repo: UserRepository, username: str, password: str
+) -> bool:
+    """Verify a username/password without revealing whether the user exists."""
+    user = repo.get(username)
+    stored = user.password_hash if user is not None else _dummy_password_hash()
+    valid = bcrypt.checkpw(
+        hashlib.sha256(password.encode()).digest(), stored.encode()
+    )
+    return user is not None and valid
 
 
 class TokenRepository:

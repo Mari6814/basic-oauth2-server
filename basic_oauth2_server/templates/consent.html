@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Consent</title></head>
+<body>
+<form method="post" action="/authorize/consent">
+<input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<input type="hidden" name="consent_token" value="{{consent_token}}">
+<button type="submit" name="decision" value="approve">Approve</button>
+<button type="submit" name="decision" value="deny">Deny</button>
+</form>
+</body>
+</html>

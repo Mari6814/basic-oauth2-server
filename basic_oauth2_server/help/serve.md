@@ -56,3 +56,6 @@ path. The first key of a family signs; all asymmetric keys are published in
 - On `/authorize` the user authenticates with HTTP Basic auth. `prompt=none`
   redirects with `login_required` instead of challenging; `prompt=login`
   requires credentials and marks the challenge stale.
+- Browsers (`Accept: text/html`) receive a minimal consent form after Basic
+  auth. Its session cookie is encrypted with `APP_KEY`, and the form is bound
+  to a per-session CSRF token.

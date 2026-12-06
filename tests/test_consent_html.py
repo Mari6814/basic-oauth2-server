@@ -1,0 +1,199 @@
+"""Tests for the HTML consent flow, sessions, CSRF and skip-consent clients."""
+
+import base64
+import hashlib
+import os
+import re
+import secrets
+from collections.abc import Generator
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+from jws_algorithms import SymmetricAlgorithm
+
+from basic_oauth2_server.config import ServerConfig, SigningKeys
+from basic_oauth2_server.db import (
+    ClientRepository,
+    UserRepository,
+    database,
+    init_db,
+)
+from basic_oauth2_server.rate_limiter import RateLimiter
+from basic_oauth2_server.server import create_app
+
+REDIRECT = "http://localhost/callback"
+HS_KEY = "dev=base64:dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE="
+
+
+def _basic(user: str, password: str) -> dict[str, str]:
+    encoded = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return {"Authorization": f"Basic {encoded}"}
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
+    return verifier, challenge
+
+
+def _hidden(html: str, name: str) -> str:
+    match = re.search(rf'name="{name}" value="([^"]*)"', html)
+    assert match is not None, f"missing {name}"
+    return match.group(1)
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+    os.environ["APP_KEY"] = "test-app-key-1234567890_padded!!"
+    db_path = str(tmp_path / "test.db")
+    init_db(db_path)
+    with database.connect() as db:
+        ClientRepository(db).create(
+            client_id="app",
+            client_secret=b"secret",
+            algorithm=SymmetricAlgorithm.HS256,
+            scopes=["read"],
+            redirect_uris=[REDIRECT],
+        )
+        UserRepository(db).create("alice", "secret")
+    config = ServerConfig(
+        db_path=db_path,
+        app_url="http://testserver",
+        signing_keys=SigningKeys.from_values(hs256=HS_KEY),
+    )
+    yield TestClient(create_app(config))
+    database.reset()
+
+
+def _authorize_params() -> tuple[dict[str, str], str]:
+    verifier, challenge = _pkce()
+    return (
+        {
+            "response_type": "code",
+            "client_id": "app",
+            "redirect_uri": REDIRECT,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "html-state",
+            "scope": "read",
+        },
+        verifier,
+    )
+
+
+def test_html_consent_flow(client: TestClient) -> None:
+    params, verifier = _authorize_params()
+    response = client.get(
+        "/authorize",
+        params=params,
+        headers={**_basic("alice", "secret"), "Accept": "text/html"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/html")
+    cookie = response.cookies.get("oauth_session")
+    assert cookie is not None
+    csrf = _hidden(response.text, "csrf_token")
+    consent = _hidden(response.text, "consent_token")
+    # Encrypted cookie must not leak the CSRF token or the username.
+    assert csrf not in cookie
+    assert "alice" not in cookie
+
+    approved = client.post(
+        "/authorize/consent",
+        data={
+            "csrf_token": csrf,
+            "consent_token": consent,
+            "decision": "approve",
+        },
+        headers=_basic("alice", "secret"),
+        cookies={"oauth_session": cookie},
+        follow_redirects=False,
+    )
+    assert approved.status_code == 302, approved.text
+    query = parse_qs(urlparse(approved.headers["location"]).query)
+    assert query["state"] == ["html-state"]
+    code = query["code"][0]
+
+    token = client.post(
+        "/oauth2/token",
+        data={
+            "grant_type": "authorization_code",
+            "client_id": "app",
+            "client_secret": "secret",
+            "code": code,
+            "redirect_uri": REDIRECT,
+            "code_verifier": verifier,
+        },
+    )
+    assert token.status_code == 200, token.text
+
+    rejected = client.post(
+        "/authorize/consent",
+        data={
+            "csrf_token": "wrong",
+            "consent_token": consent,
+            "decision": "approve",
+        },
+        headers=_basic("alice", "secret"),
+        cookies={"oauth_session": cookie},
+        follow_redirects=False,
+    )
+    assert rejected.status_code == 403
+
+
+def test_skip_consent_client_redirects(client: TestClient) -> None:
+    with database.connect() as db:
+        ClientRepository(db).create(
+            client_id="first-party",
+            client_secret=b"secret",
+            algorithm=SymmetricAlgorithm.HS256,
+            redirect_uris=["http://localhost/first"],
+            scopes=["read"],
+            skip_consent=True,
+        )
+    params, verifier = _authorize_params()
+    params["client_id"] = "first-party"
+    params["redirect_uri"] = "http://localhost/first"
+    response = client.get(
+        "/authorize",
+        params=params,
+        headers=_basic("alice", "secret"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 302, response.text
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["state"] == ["html-state"]
+    code = query["code"][0]
+
+    token = client.post(
+        "/oauth2/token",
+        data={
+            "grant_type": "authorization_code",
+            "client_id": "first-party",
+            "client_secret": "secret",
+            "code": code,
+            "redirect_uri": "http://localhost/first",
+            "code_verifier": verifier,
+        },
+    )
+    assert token.status_code == 200, token.text
+
+
+def test_login_attempts_are_rate_limited(client: TestClient) -> None:
+    client.app.state.login_limiter = RateLimiter(requests_per_minute=2)
+    params, _ = _authorize_params()
+    statuses = [
+        client.get(
+            "/authorize",
+            params=params,
+            headers=_basic("alice", "wrong"),
+        ).status_code
+        for _ in range(3)
+    ]
+    assert statuses[-1] == 429

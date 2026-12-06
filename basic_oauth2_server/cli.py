@@ -256,6 +256,11 @@ def main(args: list[str] | None = None) -> int:
         action="store_true",
         help="Enable OpenID Connect (requires an asymmetric algorithm and a redirect URI)",
     )
+    create_parser.add_argument(
+        "--skip-consent",
+        action="store_true",
+        help="Skip the consent screen (first-party applications)",
+    )
     create_parser.add_argument("-c", "--scope", dest="scopes", action="append")
     create_parser.add_argument("-u", "--aud", "--audience", dest="audiences", action="append")
     create_parser.add_argument("-r", "--redirect-uri", dest="redirect_uris", action="append")
@@ -468,6 +473,7 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
                 redirect_uris=args.redirect_uris or None,
                 title=args.title,
                 oidc=args.oidc,
+                skip_consent=args.skip_consent,
             )
 
         if getattr(args, "json", False):
@@ -506,6 +512,8 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
                             "title": client.title,
                             "algorithm": client.algorithm,
                             "public": client.is_public,
+                            "oidc": client.oidc,
+                            "skip_consent": client.skip_consent,
                             "scopes": client.get_scopes_list(),
                             "audiences": client.get_audiences_list(),
                             "redirect_uris": client.get_redirect_uris_list(),

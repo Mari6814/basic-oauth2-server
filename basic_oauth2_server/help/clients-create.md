@@ -26,5 +26,8 @@ Use `--client-secret -` to read the secret from stdin.
 `--oidc` enables OpenID Connect for the client. It requires at least one
 `--redirect-uri` and an asymmetric `--algorithm` (RS*, PS*, ES* or EdDSA).
 
+`--skip-consent` marks a first-party client: the authorization endpoint
+redirects with a code immediately instead of showing the consent form.
+
 The client's `--algorithm` selects which server signing key family is needed
 (HS256, RS256, ES256, EdDSA, ...). Start the server with the matching key.
