@@ -467,7 +467,8 @@ class TestHandleAuthorizationCode:
         assert isinstance(response["refresh_token"], str)
         with get_session() as session:
             assert session.get(AuthorizationCode, expired_code) is None
-            assert session.get(AuthorizationCode, used_code) is None
+            # Used codes stay until expiration so their consent jti cannot replay.
+            assert session.get(AuthorizationCode, used_code) is not None
 
 
 class TestHandleRefreshToken:

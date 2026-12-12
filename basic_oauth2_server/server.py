@@ -433,17 +433,22 @@ def create_app(config: ServerConfig) -> FastAPI:
                 headers={"WWW-Authenticate": challenge},
             )
 
-        # Basic auth is the login: rate limit it and verify in constant time.
-        limiter: RateLimiter = request.app.state.login_limiter
-        client_ip = _client_ip(request, app_config.trust_all_proxies)
-        if limiter.is_rate_limited(client_ip):
-            reset = limiter.get_reset_time(client_ip)
-            raise HTTPException(
-                status_code=429,
-                detail="Too many login attempts",
-                headers={"Retry-After": str(max(0, reset - int(time.time())))},
-            )
+        # Basic auth is the login: only failed attempts consume the rate limit.
         if not verify_user_credentials(user_repo, user.username, user.password):
+            limiter: RateLimiter = request.app.state.login_limiter
+            client_ip = _client_ip(request, app_config.trust_all_proxies)
+            if limiter.is_rate_limited(client_ip):
+                reset = limiter.get_reset_time(client_ip)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many login attempts",
+                    headers={
+                        "Retry-After": str(max(0, reset - int(time.time()))),
+                        "X-RateLimit-Limit": str(limiter.requests_per_minute),
+                        "X-RateLimit-Remaining": "0",
+                        "X-RateLimit-Reset": str(reset),
+                    },
+                )
             if "none" in prompts:
                 raise _login_required_redirect(
                     client_repo, client_id, redirect_uri, state
@@ -475,7 +480,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             )
             return RedirectResponse(_confirm_consent(claims, token_repo), status_code=302)
 
-        if "text/html" in request.headers.get("accept", ""):
+        if "text/html" in request.headers.get("accept", "").lower():
             codec: SessionCodec = request.app.state.session_codec
             session = _session_from_request(request, codec)
             if session is None or session.username != user.username:
@@ -485,7 +490,14 @@ def create_app(config: ServerConfig) -> FastAPI:
                     "consent",
                     csrf_token=session.csrf_token,
                     consent_token=consent_data["consent_token"],
-                )
+                ),
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Frame-Options": "DENY",
+                    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+                    "Referrer-Policy": "no-referrer",
+                    "X-Content-Type-Options": "nosniff",
+                },
             )
             _set_session_cookie(response, session, codec, app_config)
             return response
@@ -538,8 +550,13 @@ def create_app(config: ServerConfig) -> FastAPI:
             if claims.state:
                 query["state"] = [claims.state]
             target = parsed._replace(query=urlencode(query, doseq=True)).geturl()
-            return RedirectResponse(target, status_code=302)
-        return RedirectResponse(_confirm_consent(claims, token_repo), status_code=302)
+            response = RedirectResponse(target, status_code=302)
+        else:
+            response = RedirectResponse(
+                _confirm_consent(claims, token_repo), status_code=302
+            )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
 
     @app.post("/authorize/confirm")
     async def authorize_confirm(
@@ -560,7 +577,6 @@ def create_app(config: ServerConfig) -> FastAPI:
         token_value = token or consent_token
         if not token_value:
             raise InvalidRequestException("Missing consent token")
-        claims = verify_consent_token(token_value, config=app_config)
 
         if not verify_user_credentials(user_repo, user.username, user.password):
             raise HTTPException(
@@ -568,6 +584,7 @@ def create_app(config: ServerConfig) -> FastAPI:
                 detail="Invalid credentials",
                 headers={"WWW-Authenticate": 'Basic realm="OAuth Authorization"'},
             )
+        claims = verify_consent_token(token_value, config=app_config)
         if user.username != claims.username:
             raise HTTPException(
                 status_code=403,

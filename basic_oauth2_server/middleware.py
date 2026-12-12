@@ -19,6 +19,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         "/oauth2/introspect",
         "/oauth2/revoke",
         "/authorize",
+        "/authorize/consent",
         "/authorize/confirm",
     }
 
@@ -64,7 +65,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 )
             # Add rate limit headers to response
             response = await call_next(request)
-            if self._limiter.requests_per_minute > 0:
+            if (
+                self._limiter.requests_per_minute > 0
+                and "X-RateLimit-Limit" not in response.headers
+            ):
                 remaining = self._limiter.get_remaining(client_ip)
                 response.headers["X-RateLimit-Limit"] = str(
                     self._limiter.requests_per_minute

@@ -178,7 +178,10 @@ def handle_authorize_confirm(
         nonce=nonce,
         auth_time=auth_time,
     )
-    redirect_url = f"{redirect_uri}?{urlencode({'code': code, 'state': state})}"
+    params = {"code": code}
+    if state is not None:
+        params["state"] = state
+    redirect_url = f"{redirect_uri}?{urlencode(params)}"
     logger.info(
         "Authorization code issued for client %s, user %s",
         client_id,

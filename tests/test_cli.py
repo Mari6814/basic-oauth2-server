@@ -365,7 +365,7 @@ class TestUsersUpdatePassword:
 
 
 class TestAuthCodesPrune:
-    def test_prune_deletes_used_and_expired_rows(
+    def test_prune_deletes_expired_rows(
         self, db: str, capsys: CaptureFixture[str]
     ) -> None:
         create_user("user-a", "pw")
@@ -421,12 +421,13 @@ class TestAuthCodesPrune:
 
         assert result == 0
         out = capsys.readouterr().out
-        assert "Pruned 2 authorization code rows." in out
+        assert "Pruned 1 authorization code row." in out
 
         with get_session() as session:
+            # Used codes stay until expiration so their consent jti cannot replay.
             assert (
                 session.get(AuthorizationCode, hashlib.sha256(used_code.encode()).hexdigest())
-                is None
+                is not None
             )
             assert (
                 session.get(AuthorizationCode, hashlib.sha256(expired_code.encode()).hexdigest())

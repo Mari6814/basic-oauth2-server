@@ -13,9 +13,9 @@ slow. Instead of relying on an agent to produce a fully fake (though ultra
 lightweight) OAuth2/OIDC server, I made this so the process is more structured
 and tested, yet still lightweight.
 
-There is no frontend: users authenticate with HTTP Basic auth directly on
-`/authorize`. Clients can be confidential (PKCE + client secret) or public
-(PKCE only).
+There is no login page: users authenticate with HTTP Basic auth directly on
+`/authorize`. Browsers receive a minimal HTML consent form; API clients receive
+JSON. Clients can be confidential (PKCE + client secret) or public (PKCE only).
 
 ## Installation
 

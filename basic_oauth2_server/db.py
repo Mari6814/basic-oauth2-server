@@ -21,7 +21,6 @@ from sqlalchemy import (
     delete,
     event,
     func,
-    or_,
     select,
     update,
 )
@@ -525,12 +524,9 @@ class TokenRepository:
         return self._db._session.get(AuthorizationCode, _token_hash(code))
 
     def prune_authorization_codes(self) -> int:
-        """Delete used or expired authorization code rows. Returns the number deleted."""
+        """Delete expired authorization code rows. Returns the number deleted."""
         now = datetime.now(timezone.utc)
-        prune_predicate = or_(
-            AuthorizationCode.used.is_(True),
-            AuthorizationCode.expires_at < now,
-        )
+        prune_predicate = AuthorizationCode.expires_at < now
         deleted_count = self._db._session.scalar(
             select(func.count()).select_from(AuthorizationCode).where(prune_predicate)
         )

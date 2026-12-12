@@ -81,12 +81,16 @@ def test_at_capacity_allows_new_ip_through():
     assert limiter.is_rate_limited("3.3.3.3") is False
 
 
-def test_eviction_frees_slot_for_new_ip():
+def test_eviction_frees_slot_for_new_ip(monkeypatch) -> None:
+    import basic_oauth2_server.rate_limiter as rate_limiter_module
+
+    now = [1000.0]
+    monkeypatch.setattr(rate_limiter_module.time, "time", lambda: now[0])
     limiter = RateLimiter(requests_per_minute=5, window_size=1, maxsize=2)
     limiter.is_rate_limited("1.1.1.1")
     limiter.is_rate_limited("2.2.2.2")
 
-    time.sleep(1.1)  # Both entries expire
+    now[0] += 2  # Both entries expire
 
     # After eviction, 3.3.3.3 should get a tracker and be allowed
     assert limiter.is_rate_limited("3.3.3.3") is False

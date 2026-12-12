@@ -293,7 +293,7 @@ def main(args: list[str] | None = None) -> int:
         subparsers, "auth-codes", help="Manage authorization codes"
     )
     auth_codes_subparsers = auth_codes_parser.add_subparsers(dest="auth_codes_command")
-    _add_parser(auth_codes_subparsers, "prune", help="Delete used and expired codes")
+    _add_parser(auth_codes_subparsers, "prune", help="Delete expired codes")
 
     # config command
     config_parser = _add_parser(subparsers, "config", help="Inspect configuration")
