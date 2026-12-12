@@ -67,9 +67,14 @@ class TestSigningKeys:
         with pytest.raises(ValueError, match="Duplicate"):
             SigningKeys.from_values(rsa="a=base64:MQ==,a=base64:Mg==")
 
-    def test_invalid_entry_rejected(self) -> None:
-        with pytest.raises(ValueError, match="expected id=value"):
-            SigningKeys.from_values(rsa="nokey")
+    def test_bare_value_uses_default_id(self, tmp_path: Path) -> None:
+        key_file = tmp_path / "key.pem"
+        key_file.write_bytes(b"key")
+        keys = SigningKeys.from_values(rsa=str(key_file))
+        material = keys.get(AsymmetricAlgorithm.RS256)
+        assert material is not None
+        assert material.id == "default"
+        assert material.value == b"key"
 
     def test_entries_only_include_asymmetric_keys(self) -> None:
         keys = SigningKeys.from_values(hs256="h=base64:aGVsbG8=", rsa="r=base64:a2V5")

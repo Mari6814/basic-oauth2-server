@@ -175,9 +175,10 @@ def parse_key_entries(value: str) -> list[KeyMaterial]:
         entry = entry.strip()
         if not entry:
             continue
-        if "=" not in entry:
-            raise ValueError(f"Invalid key entry '{entry}': expected id=value")
-        key_id, secret = entry.split("=", 1)
+        if "=" in entry:
+            key_id, secret = entry.split("=", 1)
+        else:
+            key_id, secret = "default", entry
         key_id = key_id.strip()
         secret = secret.strip()
         if not key_id:

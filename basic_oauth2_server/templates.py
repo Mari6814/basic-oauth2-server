@@ -3,7 +3,7 @@
 import html
 from importlib import resources
 
-_TEMPLATES = {"consent": "consent.html"}
+_TEMPLATES = {"consent": "consent.html", "index": "index.html", "logout": "logout.html"}
 
 
 def render(name: str, **context: str) -> str:

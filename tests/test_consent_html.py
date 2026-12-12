@@ -108,9 +108,11 @@ def test_html_consent_flow(client: TestClient) -> None:
         "use your account with the scope <code>read</code>."
     ) in response.text
     assert (
-        "If you approve, you allow <strong>localhost</strong> access." in response.text
+        "If you approve, you will be redirected to <code>http://localhost/callback</code>."
+        in response.text
     )
     assert "credentials stay with" not in response.text
+    assert '<a href="/logout">' in response.text
     # Encrypted cookie must not leak the CSRF token or the username.
     assert csrf not in cookie
     assert "alice" not in cookie
@@ -307,3 +309,35 @@ def test_consent_token_user_mismatch_is_rejected(client: TestClient) -> None:
 def test_unknown_template_raises() -> None:
     with pytest.raises(ValueError, match="Unknown template"):
         render("nope")
+
+
+def test_index_page_and_logout(client: TestClient) -> None:
+    """GET / shows who you are; GET /logout marks the browser signed out."""
+    anonymous = client.get("/")
+    assert anonymous.status_code == 401
+    assert anonymous.headers["www-authenticate"].startswith("Basic")
+
+    index = client.get("/", headers=_basic("alice", "secret"))
+    assert index.status_code == 200, index.text
+    assert "logged in as alice" in index.text
+    assert '<a href="/logout">' in index.text
+
+    logout = client.get("/logout", headers=_basic("alice", "secret"))
+    assert logout.status_code == 200, logout.text
+    assert "Signed out" in logout.text
+    cookies = logout.headers.get_list("set-cookie")
+    assert any("Max-Age=0" in value for value in cookies)
+    assert any("logged_out=1" in value for value in cookies)
+
+    # The browser still sends Basic credentials, but the marker keeps the
+    # index page signed out until the user explicitly signs in again.
+    after_logout = client.get("/", headers=_basic("alice", "secret"))
+    assert after_logout.status_code == 200
+    assert "Signed out" in after_logout.text
+
+    signin = client.get("/signin", headers=_basic("alice", "secret"), follow_redirects=False)
+    assert signin.status_code == 303
+
+    assert client.get("/", headers=_basic("alice", "wrong")).status_code == 401
+    # Logout itself never requires valid credentials.
+    assert client.get("/logout", headers=_basic("alice", "wrong")).status_code == 200

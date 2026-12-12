@@ -3,9 +3,9 @@
 <head><meta charset="utf-8"><title>Consent</title></head>
 <body>
 <h1>Authorization request</h1>
-<p>Signed in as <strong>{{user}}</strong>.</p>
+<p>Signed in as <strong>{{user}}</strong>. <a href="/logout">Log out</a></p>
 <p>The application <strong>{{title}}</strong> (<code>{{client_id}}</code>) is asking to use your account with the scope <code>{{scopes}}</code>.</p>
-<p>If you approve, you allow <strong>{{domain}}</strong> access.</p>
+<p>If you approve, you will be redirected to <code>{{redirect_uri}}</code>.</p>
 <form method="post" action="/authorize/consent">
 <input type="hidden" name="csrf_token" value="{{csrf_token}}">
 <input type="hidden" name="consent_token" value="{{consent_token}}">

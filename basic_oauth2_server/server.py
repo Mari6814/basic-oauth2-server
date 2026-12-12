@@ -149,6 +149,15 @@ UserRepo = Annotated[UserRepository, Depends(get_user_repo)]
 TokenRepo = Annotated[TokenRepository, Depends(get_token_repo)]
 
 
+_PAGE_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
 def _bearer_error(status_code: int, error: str, description: str) -> JSONResponse:
     """Return an RFC 6750 bearer-token error response."""
     return JSONResponse(
@@ -293,6 +302,53 @@ def create_app(config: ServerConfig) -> FastAPI:
     async def health_endpoint() -> JSONResponse:
         """Liveness probe."""
         return JSONResponse(content={"status": "ok"})
+
+    @app.get("/")
+    async def index_endpoint(
+        request: Request,
+        user: Annotated[HTTPBasicCredentials | None, Depends(authorize_security)],
+        user_repo: UserRepo,
+    ) -> Response:
+        """Show who the browser is signed in as, with a logout link."""
+        if request.cookies.get("logged_out"):
+            return HTMLResponse(render("logout"), headers=dict(_PAGE_HEADERS))
+        if user is None or not verify_user_credentials(
+            user_repo, user.username, user.password
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid credentials",
+                headers={"WWW-Authenticate": 'Basic realm="OAuth Authorization"'},
+            )
+        return HTMLResponse(
+            render("index", user=user.username),
+            headers=dict(_PAGE_HEADERS),
+        )
+
+    @app.get("/logout")
+    async def logout_endpoint() -> Response:
+        """Clear the session and mark the browser as logged out."""
+        response: Response = HTMLResponse(
+            render("logout"),
+            headers=dict(_PAGE_HEADERS),
+        )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        response.set_cookie(
+            "logged_out",
+            "1",
+            httponly=True,
+            samesite="lax",
+            max_age=3600,
+            path="/",
+        )
+        return response
+
+    @app.get("/signin")
+    async def signin_endpoint() -> Response:
+        """Clear the logged-out marker so Basic auth can sign in again."""
+        response = RedirectResponse("/", status_code=303, headers=dict(_PAGE_HEADERS))
+        response.delete_cookie("logged_out", path="/")
+        return response
 
     @app.get("/.well-known/oauth-authorization-server")
     async def oauth_authorization_server_metadata_endpoint() -> JSONResponse:
@@ -498,16 +554,9 @@ def create_app(config: ServerConfig) -> FastAPI:
                     title=consent_data["title"],
                     client_id=consent_data["client_id"],
                     scopes=" ".join(consent_data["requested_scopes"]) or "default",
-                    domain=urlparse(consent_data["redirect_uri"]).hostname
-                    or consent_data["redirect_uri"],
+                    redirect_uri=consent_data["redirect_uri"],
                 ),
-                headers={
-                    "Cache-Control": "no-store",
-                    "X-Frame-Options": "DENY",
-                    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
-                    "Referrer-Policy": "no-referrer",
-                    "X-Content-Type-Options": "nosniff",
-                },
+                headers=dict(_PAGE_HEADERS),
             )
             _set_session_cookie(response, session, codec, app_config)
             return response
