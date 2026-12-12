@@ -23,7 +23,8 @@ from basic_oauth2_server.db import (
     init_db,
 )
 from basic_oauth2_server.jwt import create_access_token
-from basic_oauth2_server.server import create_app
+from basic_oauth2_server.rate_limiter import RateLimiter
+from basic_oauth2_server.server import _validate_client_algorithms, create_app
 
 _TEST_SIGNING_KEYS = SigningKeys.from_values(
     hs256="test=base64:dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE="
@@ -2188,3 +2189,285 @@ def test_public_client_authorization_code_flow(client_with_db: TestClient) -> No
     )
     assert response.status_code == 200, response.text
     assert response.json()["access_token"]
+
+
+# ---------------------------------------------------------------------------
+# Coverage for previously untested endpoints and error branches.
+# ---------------------------------------------------------------------------
+
+_HS_SECRET = base64.b64decode("dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE=")
+
+
+def _hand_jwt(header: dict, payload: dict) -> str:
+    """A syntactically valid JWT with an unverifiable signature."""
+
+    def b64u(obj: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+    return f"{b64u(header)}.{b64u(payload)}.handcrafted"
+
+
+def _base_authorize_params() -> dict[str, str]:
+    return {
+        "response_type": "code",
+        "client_id": "test-client",
+        "redirect_uri": "http://localhost/callback",
+        "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        "code_challenge_method": "S256",
+        "state": "cover-state",
+        "scope": "read",
+    }
+
+
+def test_health_endpoint(client_with_db: TestClient) -> None:
+    response = client_with_db.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_authorize_rejects_missing_parameters(client_with_db: TestClient) -> None:
+    base = _base_authorize_params()
+    for missing in ("response_type", "client_id", "redirect_uri", "code_challenge"):
+        params = {key: value for key, value in base.items() if key != missing}
+        response = client_with_db.get("/authorize", params=params)
+        assert response.status_code == 400, (missing, response.text)
+        assert missing in response.text
+    response = client_with_db.get(
+        "/authorize", params={**base, "response_type": "token"}
+    )
+    assert response.status_code == 400
+    assert "implicit flow is disabled" in response.text
+
+
+def test_authorize_rejects_invalid_code_challenge(client_with_db: TestClient) -> None:
+    base = _base_authorize_params()
+    for challenge in ("too-short", "!" * 43):
+        response = client_with_db.get(
+            "/authorize", params={**base, "code_challenge": challenge}
+        )
+        assert response.status_code == 400, response.text
+        assert "code_challenge" in response.text
+
+
+def test_authorize_rejects_prompt_none_combined(client_with_db: TestClient) -> None:
+    response = client_with_db.get(
+        "/authorize", params={**_base_authorize_params(), "prompt": "none login"}
+    )
+    assert response.status_code == 400
+    assert "cannot be combined" in response.text
+
+
+def test_prompt_none_without_client_id_is_rejected(client_with_db: TestClient) -> None:
+    params = _base_authorize_params()
+    params.pop("client_id")
+    response = client_with_db.get("/authorize", params={**params, "prompt": "none"})
+    assert response.status_code == 400
+    assert "Missing client_id" in response.text
+
+
+def test_prompt_none_without_redirect_uri_is_rejected(
+    client_with_db: TestClient,
+) -> None:
+    params = _base_authorize_params()
+    params.pop("redirect_uri")
+    response = client_with_db.get("/authorize", params={**params, "prompt": "none"})
+    assert response.status_code == 400
+    assert "Missing redirect_uri" in response.text
+
+
+def test_prompt_none_with_unknown_client_is_rejected(
+    client_with_db: TestClient,
+) -> None:
+    response = client_with_db.get(
+        "/authorize",
+        params={**_base_authorize_params(), "client_id": "ghost", "prompt": "none"},
+    )
+    assert response.status_code == 400
+    assert "Invalid client or redirect_uri" in response.text
+
+
+def test_prompt_none_with_invalid_credentials_redirects_login_required(
+    client_with_db: TestClient,
+) -> None:
+    response = client_with_db.get(
+        "/authorize",
+        params={**_base_authorize_params(), "prompt": "none"},
+        headers={"Authorization": "Basic " + b64("testuser:wrong-pass")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302, response.text
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["error"] == ["login_required"]
+    assert query["state"] == ["cover-state"]
+
+
+def test_serve_fails_fast_when_client_algorithm_has_no_key(
+    temp_db: str, client_with_db: TestClient
+) -> None:
+    """A stored client whose signing key family is missing blocks startup."""
+    create_client(
+        client_id="rsa-client",
+        client_secret=b"secret",
+        algorithm=AsymmetricAlgorithm.RS256,
+        redirect_uris=["http://localhost/cb"],
+    )
+    config = ServerConfig(
+        signing_keys=_TEST_SIGNING_KEYS,
+        host="localhost",
+        port=8080,
+        db_path=temp_db,
+    )
+    with pytest.raises(ValueError, match="rsa-client"):
+        _validate_client_algorithms(config)
+
+
+def _user_token(scopes: list[str]) -> str:
+    return create_access_token(
+        subject="testuser",
+        algorithm=SymmetricAlgorithm.HS256,
+        secret=_HS_SECRET,
+        scopes=scopes,
+        issuer="http://localhost:8080",
+        client_id="test-client",
+        expires_in=600,
+    )
+
+
+def test_userinfo_error_responses(client_with_db: TestClient) -> None:
+    tc = client_with_db
+    assert tc.get("/oidc/userinfo").status_code == 401
+    assert (
+        tc.get(
+            "/oidc/userinfo", headers={"Authorization": "Bearer garbage"}
+        ).status_code
+        == 401
+    )
+    no_client = _hand_jwt({"alg": "HS256"}, {})
+    assert (
+        tc.get(
+            "/oidc/userinfo", headers={"Authorization": f"Bearer {no_client}"}
+        ).status_code
+        == 401
+    )
+    ghost = _hand_jwt({"alg": "HS256"}, {"client_id": "ghost"})
+    assert (
+        tc.get(
+            "/oidc/userinfo", headers={"Authorization": f"Bearer {ghost}"}
+        ).status_code
+        == 401
+    )
+
+    token = _user_token(["read"])
+    response = tc.get("/oidc/userinfo", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 403
+    assert response.json()["error"] == "insufficient_scope"
+
+    tampered = token[:-2] + ("AA" if not token.endswith("AA") else "BB")
+    assert (
+        tc.get(
+            "/oidc/userinfo", headers={"Authorization": f"Bearer {tampered}"}
+        ).status_code
+        == 401
+    )
+
+    good = _user_token(["openid", "profile"])
+    response = tc.get("/oidc/userinfo", headers={"Authorization": f"Bearer {good}"})
+    assert response.status_code == 200, response.text
+    assert response.json()["sub"] == "testuser"
+
+
+def test_introspect_edge_cases(client_with_db: TestClient) -> None:
+    tc = client_with_db
+    basic = {"Authorization": "Basic " + b64("test-client:test-secret")}
+
+    response = tc.post(
+        "/oauth2/introspect",
+        data={"token": "x", "client_id": "ghost", "client_secret": "nope"},
+    )
+    assert response.status_code == 401
+
+    response = tc.post(
+        "/oauth2/introspect",
+        data={"token": "x", "client_id": "test-client", "client_secret": "wrong"},
+    )
+    assert response.status_code == 401
+
+    for token in ("garbage", _hand_jwt({"alg": "HS256"}, {})):
+        response = tc.post("/oauth2/introspect", data={"token": token}, headers=basic)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"active": False}
+
+    # A token signed for another algorithm than the stored client is inactive.
+    wrong_alg = _hand_jwt({"alg": "HS384"}, {"client_id": "test-client"})
+    response = tc.post("/oauth2/introspect", data={"token": wrong_alg}, headers=basic)
+    assert response.json() == {"active": False}
+
+    # Public clients authenticate without a secret and only see their own tokens.
+    create_client(
+        client_id="public-app",
+        client_secret=None,
+        algorithm=SymmetricAlgorithm.HS256,
+        redirect_uris=["http://localhost/cb"],
+    )
+    token = create_access_token(
+        subject="testuser",
+        algorithm=SymmetricAlgorithm.HS256,
+        secret=_HS_SECRET,
+        scopes=["read"],
+        issuer="http://localhost:8080",
+        client_id="test-client",
+        expires_in=600,
+    )
+    response = tc.post(
+        "/oauth2/introspect", data={"token": token, "client_id": "public-app"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"active": False}
+
+
+def test_forwarded_ip_is_used_for_rate_limiting(temp_db: str, tmp_path: Path) -> None:
+    """With trust_all_proxies, X-Forwarded-For keys the login rate limiter."""
+    os.environ["APP_KEY"] = "test-app-key-1234567890_padded!!"
+    with database.connect() as db:
+        ClientRepository(db).create(
+            client_id="app",
+            client_secret=b"secret",
+            algorithm=SymmetricAlgorithm.HS256,
+            scopes=["read"],
+            redirect_uris=["http://localhost/callback"],
+        )
+        UserRepository(db).create("alice", "secret")
+    config = ServerConfig(
+        db_path=temp_db,
+        signing_keys=_TEST_SIGNING_KEYS,
+        trust_all_proxies=True,
+    )
+    tc = TestClient(create_app(config))
+    tc.app.state.login_limiter = RateLimiter(requests_per_minute=1)
+
+    params = _base_authorize_params()
+    params["client_id"] = "app"
+    statuses = []
+    for forwarded in ("9.9.9.9", "8.8.8.8", "8.8.8.8"):
+        response = tc.get(
+            "/authorize",
+            params=params,
+            headers={
+                "Authorization": "Basic " + b64("alice:wrong"),
+                "X-Forwarded-For": forwarded,
+            },
+        )
+        statuses.append(response.status_code)
+    # 8.8.8.8 burns its single attempt and is then limited; 9.9.9.9 was a
+    # distinct bucket and stays unaffected.
+    assert statuses == [401, 401, 429], statuses
+    # A different forwarded IP is not affected by the other IP's limit.
+    response = tc.get(
+        "/authorize",
+        params=params,
+        headers={
+            "Authorization": "Basic " + b64("alice:wrong"),
+            "X-Forwarded-For": "7.7.7.7",
+        },
+    )
+    assert response.status_code == 401

@@ -22,6 +22,7 @@ from basic_oauth2_server.db import (
 )
 from basic_oauth2_server.rate_limiter import RateLimiter
 from basic_oauth2_server.server import create_app
+from basic_oauth2_server.templates import render
 
 REDIRECT = "http://localhost/callback"
 HS_KEY = "dev=base64:dGVzdC1zaWduaW5nLXNlY3JldC0xMjM0NTY3ODkwMDE="
@@ -207,3 +208,102 @@ def test_login_attempts_are_rate_limited(client: TestClient) -> None:
         for _ in range(3)
     ]
     assert statuses[-1] == 429
+
+
+def test_consent_denied_redirects_with_access_denied(client: TestClient) -> None:
+    params, _ = _authorize_params()
+    response = client.get(
+        "/authorize",
+        params=params,
+        headers={**_basic("alice", "secret"), "Accept": "text/html"},
+    )
+    cookie = response.cookies.get("oauth_session")
+    csrf = _hidden(response.text, "csrf_token")
+    consent = _hidden(response.text, "consent_token")
+
+    denied = client.post(
+        "/authorize/consent",
+        data={"csrf_token": csrf, "consent_token": consent, "decision": "deny"},
+        headers=_basic("alice", "secret"),
+        cookies={"oauth_session": cookie},
+        follow_redirects=False,
+    )
+    assert denied.status_code == 302, denied.text
+    query = parse_qs(urlparse(denied.headers["location"]).query)
+    assert query["error"] == ["access_denied"]
+    assert query["state"] == ["html-state"]
+    assert "code" not in query
+
+
+def test_consent_endpoint_requires_valid_credentials(client: TestClient) -> None:
+    payload = {"csrf_token": "x", "consent_token": "y", "decision": "approve"}
+    response = client.post("/authorize/consent", data=payload)
+    assert response.status_code == 401
+    response = client.post(
+        "/authorize/consent", data=payload, headers=_basic("alice", "wrong")
+    )
+    assert response.status_code == 401
+
+
+def test_consent_session_user_mismatch_is_rejected(client: TestClient) -> None:
+    """A session bound to alice cannot be used with bob's credentials."""
+    with database.connect() as db:
+        UserRepository(db).create("bob", "secret")
+    params, _ = _authorize_params()
+    response = client.get(
+        "/authorize",
+        params=params,
+        headers={**_basic("alice", "secret"), "Accept": "text/html"},
+    )
+    cookie = response.cookies.get("oauth_session")
+    csrf = _hidden(response.text, "csrf_token")
+    consent = _hidden(response.text, "consent_token")
+
+    response = client.post(
+        "/authorize/consent",
+        data={"csrf_token": csrf, "consent_token": consent, "decision": "approve"},
+        headers=_basic("bob", "secret"),
+        cookies={"oauth_session": cookie},
+        follow_redirects=False,
+    )
+    assert response.status_code == 403
+    assert "Session user mismatch" in response.text
+
+
+def test_consent_token_user_mismatch_is_rejected(client: TestClient) -> None:
+    """Bob's valid session cannot approve alice's consent token."""
+    with database.connect() as db:
+        UserRepository(db).create("bob", "secret")
+    params, _ = _authorize_params()
+    alice_page = client.get(
+        "/authorize",
+        params=params,
+        headers={**_basic("alice", "secret"), "Accept": "text/html"},
+    )
+    alice_consent = _hidden(alice_page.text, "consent_token")
+    bob_page = client.get(
+        "/authorize",
+        params=params,
+        headers={**_basic("bob", "secret"), "Accept": "text/html"},
+    )
+    bob_cookie = bob_page.cookies.get("oauth_session")
+    bob_csrf = _hidden(bob_page.text, "csrf_token")
+
+    response = client.post(
+        "/authorize/consent",
+        data={
+            "csrf_token": bob_csrf,
+            "consent_token": alice_consent,
+            "decision": "approve",
+        },
+        headers=_basic("bob", "secret"),
+        cookies={"oauth_session": bob_cookie},
+        follow_redirects=False,
+    )
+    assert response.status_code == 403
+    assert "Consent user mismatch" in response.text
+
+
+def test_unknown_template_raises() -> None:
+    with pytest.raises(ValueError, match="Unknown template"):
+        render("nope")
