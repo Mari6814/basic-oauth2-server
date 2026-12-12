@@ -494,6 +494,12 @@ def create_app(config: ServerConfig) -> FastAPI:
                     "consent",
                     csrf_token=session.csrf_token,
                     consent_token=consent_data["consent_token"],
+                    user=consent_data["user"],
+                    title=consent_data["title"],
+                    client_id=consent_data["client_id"],
+                    scopes=" ".join(consent_data["requested_scopes"]) or "default",
+                    domain=urlparse(consent_data["redirect_uri"]).hostname
+                    or consent_data["redirect_uri"],
                 ),
                 headers={
                     "Cache-Control": "no-store",

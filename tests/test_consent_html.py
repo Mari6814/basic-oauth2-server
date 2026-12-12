@@ -100,6 +100,16 @@ def test_html_consent_flow(client: TestClient) -> None:
     assert cookie is not None
     csrf = _hidden(response.text, "csrf_token")
     consent = _hidden(response.text, "consent_token")
+    # The page explains what is being consented to: user, app and scopes.
+    assert "Signed in as <strong>alice</strong>" in response.text
+    assert (
+        "The application <strong>app</strong> (<code>app</code>) is asking to "
+        "use your account with the scope <code>read</code>."
+    ) in response.text
+    assert (
+        "If you approve, you allow <strong>localhost</strong> access." in response.text
+    )
+    assert "credentials stay with" not in response.text
     # Encrypted cookie must not leak the CSRF token or the username.
     assert csrf not in cookie
     assert "alice" not in cookie
