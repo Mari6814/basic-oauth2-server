@@ -30,7 +30,12 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from basic_oauth2_server.config import ServerConfig
 from basic_oauth2_server.exceptions import InvalidGrantException
-from basic_oauth2_server.jwt import Algorithm, create_access_token, create_jwt, get_algorithm
+from basic_oauth2_server.jwt import (
+    Algorithm,
+    create_access_token,
+    create_jwt,
+    get_algorithm,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -418,15 +423,11 @@ def _dummy_password_hash() -> str:
     return _DUMMY_PASSWORD_HASH
 
 
-def verify_user_credentials(
-    repo: UserRepository, username: str, password: str
-) -> bool:
+def verify_user_credentials(repo: UserRepository, username: str, password: str) -> bool:
     """Verify a username/password without revealing whether the user exists."""
     user = repo.get(username)
     stored = user.password_hash if user is not None else _dummy_password_hash()
-    valid = bcrypt.checkpw(
-        hashlib.sha256(password.encode()).digest(), stored.encode()
-    )
+    valid = bcrypt.checkpw(hashlib.sha256(password.encode()).digest(), stored.encode())
     return user is not None and valid
 
 
@@ -552,7 +553,9 @@ class TokenRepository:
             self._db._session.commit()
             return None
         if row.consumed_at is not None:
-            logger.warning("Refresh token reuse detected, revoking family %s", row.family_id)
+            logger.warning(
+                "Refresh token reuse detected, revoking family %s", row.family_id
+            )
             self._db._session.execute(
                 delete(RefreshToken).where(RefreshToken.family_id == row.family_id)
             )
@@ -655,9 +658,7 @@ class TokenRepository:
         """Create an OpenID Connect ID token for an authorization-code exchange."""
         algorithm = get_algorithm(client.algorithm)
         if isinstance(algorithm, SymmetricAlgorithm):
-            raise ValueError(
-                "OpenID Connect requires an asymmetric signing algorithm"
-            )
+            raise ValueError("OpenID Connect requires an asymmetric signing algorithm")
         private_key, kid = self._config.load_private_key(algorithm)
         now = int(datetime.now(timezone.utc).timestamp())
         digest = hashlib.sha256(access_token.encode("ascii")).digest()

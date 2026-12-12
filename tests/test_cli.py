@@ -406,7 +406,9 @@ class TestAuthCodesPrune:
         )
 
         with get_session() as session:
-            used = session.get(AuthorizationCode, hashlib.sha256(used_code.encode()).hexdigest())
+            used = session.get(
+                AuthorizationCode, hashlib.sha256(used_code.encode()).hexdigest()
+            )
             expired = session.get(
                 AuthorizationCode, hashlib.sha256(expired_code.encode()).hexdigest()
             )
@@ -426,15 +428,21 @@ class TestAuthCodesPrune:
         with get_session() as session:
             # Used codes stay until expiration so their consent jti cannot replay.
             assert (
-                session.get(AuthorizationCode, hashlib.sha256(used_code.encode()).hexdigest())
+                session.get(
+                    AuthorizationCode, hashlib.sha256(used_code.encode()).hexdigest()
+                )
                 is not None
             )
             assert (
-                session.get(AuthorizationCode, hashlib.sha256(expired_code.encode()).hexdigest())
+                session.get(
+                    AuthorizationCode, hashlib.sha256(expired_code.encode()).hexdigest()
+                )
                 is None
             )
             assert (
-                session.get(AuthorizationCode, hashlib.sha256(active_code.encode()).hexdigest())
+                session.get(
+                    AuthorizationCode, hashlib.sha256(active_code.encode()).hexdigest()
+                )
                 is not None
             )
 
@@ -486,7 +494,7 @@ def test_config_file_takes_precedence_over_environment(
     config_dir = config_root / "basic-oauth2-server-py"
     config_dir.mkdir(parents=True)
     (config_dir / "config.toml").write_text(
-        "port = 4321\nhost = \"127.0.0.2\"\n", encoding="utf-8"
+        'port = 4321\nhost = "127.0.0.2"\n', encoding="utf-8"
     )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_root))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))

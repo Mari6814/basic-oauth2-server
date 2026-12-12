@@ -75,7 +75,9 @@ def _parse_prompts(prompt: str | None) -> list[str]:
         if value not in {"none", "login", "consent", "select_account"}:
             raise InvalidRequestException(f"unsupported prompt value: {value}")
     if "none" in values and len(values) > 1:
-        raise InvalidRequestException("prompt=none cannot be combined with other values")
+        raise InvalidRequestException(
+            "prompt=none cannot be combined with other values"
+        )
     return values
 
 
@@ -478,7 +480,9 @@ def create_app(config: ServerConfig) -> FastAPI:
             claims = verify_consent_token(
                 consent_data["consent_token"], config=app_config
             )
-            return RedirectResponse(_confirm_consent(claims, token_repo), status_code=302)
+            return RedirectResponse(
+                _confirm_consent(claims, token_repo), status_code=302
+            )
 
         if "text/html" in request.headers.get("accept", "").lower():
             codec: SessionCodec = request.app.state.session_codec
@@ -628,7 +632,9 @@ def create_app(config: ServerConfig) -> FastAPI:
             client_credentials.password if client_credentials else client_secret
         )
         if not effective_client_id:
-            raise InvalidClientException("Client authentication failed: missing client_id")
+            raise InvalidClientException(
+                "Client authentication failed: missing client_id"
+            )
 
         match grant_type:
             case "client_credentials":

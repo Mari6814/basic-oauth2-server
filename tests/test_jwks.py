@@ -124,7 +124,12 @@ class TestBuildJwks:
         result = build_jwks(config)
         assert len(result["keys"]) == 4
         assert {k["kty"] for k in result["keys"]} == {"RSA", "EC", "OKP"}
-        assert {k["kid"] for k in result["keys"]} == {"rsa-1", "rsa-2", "ec-1", "eddsa-1"}
+        assert {k["kid"] for k in result["keys"]} == {
+            "rsa-1",
+            "rsa-2",
+            "ec-1",
+            "eddsa-1",
+        }
 
     def test_invalid_key_raises(self) -> None:
         config = _config(rsa="id=base64:bm90LWEtdmFsaWQtcGVt")

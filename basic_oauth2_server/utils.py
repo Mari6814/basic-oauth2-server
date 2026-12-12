@@ -61,4 +61,3 @@ def decode_prefixed_utf8(value: str, allow_from_file: bool = False) -> bytes:
     raise ValueError(
         "Plain secret values are not allowed; use base64:, hex: or a file path"
     )
-

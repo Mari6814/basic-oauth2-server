@@ -106,9 +106,10 @@ def _read_secret_arg(value: str) -> bytes:
     """
     if value == "-":
         line = sys.stdin.readline().rstrip("\r\n")
-        is_spec = line.startswith(
-            ("base64:", "base64url:", "hex:", "0x", "-----")
-        ) or Path(line).is_file()
+        is_spec = (
+            line.startswith(("base64:", "base64url:", "hex:", "0x", "-----"))
+            or Path(line).is_file()
+        )
         if is_spec:
             return decode_prefixed_utf8(line, allow_from_file=True)
         return line.encode("utf-8")
@@ -132,8 +133,14 @@ def _help_page(topic: list[str]) -> str:
     if not path.is_file():
         raise ValueError(
             f"no help page for '{' '.join(topic)}'; available topics: "
-            + ", ".join(sorted(entry.stem for entry in resources.files(
-                "basic_oauth2_server").joinpath("help").iterdir()))
+            + ", ".join(
+                sorted(
+                    entry.stem
+                    for entry in resources.files("basic_oauth2_server")
+                    .joinpath("help")
+                    .iterdir()
+                )
+            )
         )
     return path.read_text(encoding="utf-8")
 
@@ -227,8 +234,12 @@ def main(args: list[str] | None = None) -> int:
     clients_parser = _add_parser(subparsers, "clients", help="Manage OAuth clients")
     clients_subparsers = clients_parser.add_subparsers(dest="clients_command")
 
-    create_parser = _add_parser(clients_subparsers, "create", help="Create a new client")
-    create_parser.add_argument("-i", "--id", "--client-id", dest="client_id", default=None)
+    create_parser = _add_parser(
+        clients_subparsers, "create", help="Create a new client"
+    )
+    create_parser.add_argument(
+        "-i", "--id", "--client-id", dest="client_id", default=None
+    )
     create_parser.add_argument("-t", "--title", dest="title", default=None)
     create_parser.add_argument(
         "-s",
@@ -262,8 +273,12 @@ def main(args: list[str] | None = None) -> int:
         help="Skip the consent screen (first-party applications)",
     )
     create_parser.add_argument("-c", "--scope", dest="scopes", action="append")
-    create_parser.add_argument("-u", "--aud", "--audience", dest="audiences", action="append")
-    create_parser.add_argument("-r", "--redirect-uri", dest="redirect_uris", action="append")
+    create_parser.add_argument(
+        "-u", "--aud", "--audience", dest="audiences", action="append"
+    )
+    create_parser.add_argument(
+        "-r", "--redirect-uri", dest="redirect_uris", action="append"
+    )
 
     _add_parser(clients_subparsers, "list", help="List all clients")
     delete_parser = _add_parser(clients_subparsers, "delete", help="Delete a client")
@@ -282,8 +297,8 @@ def main(args: list[str] | None = None) -> int:
     users_delete = _add_parser(users_subparsers, "delete", help="Delete a user")
     users_delete.add_argument("-u", "--username", required=True)
 
-    users_update = _add_parser(users_subparsers,
-        "update-password", help="Update a user's password"
+    users_update = _add_parser(
+        users_subparsers, "update-password", help="Update a user's password"
     )
     users_update.add_argument("-u", "--username", required=True)
     users_update.add_argument("-p", "--password", default=None)
@@ -357,7 +372,13 @@ def main(args: list[str] | None = None) -> int:
         if parsed.command == "help":
             print(_help_page(parsed.topic))
             return 0
-    except (ValueError, FileNotFoundError, OSError, OverflowError, SQLAlchemyError) as error:
+    except (
+        ValueError,
+        FileNotFoundError,
+        OSError,
+        OverflowError,
+        SQLAlchemyError,
+    ) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     return 0
@@ -372,9 +393,14 @@ def _cmd_serve(args, paths: AppPaths, file_config: FileConfig) -> int:
     issuer_host = (
         "localhost"
         if host in ("0.0.0.0", "::")
-        else f"[{host}]" if ":" in host else host
+        else f"[{host}]"
+        if ":" in host
+        else host
     )
-    app_url = _app_url(args, file_config, f"http://{issuer_host}:{port}").rstrip("/") or "http://localhost"
+    app_url = (
+        _app_url(args, file_config, f"http://{issuer_host}:{port}").rstrip("/")
+        or "http://localhost"
+    )
     db_path = _db_path(args, file_config, paths)
 
     signing_keys = SigningKeys.from_values(
@@ -553,7 +579,9 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
             deleted = ClientRepository(db).delete(args.client_id)
         if deleted:
             if getattr(args, "json", False):
-                print(json.dumps({"deleted": True, "client_id": args.client_id}, indent=2))
+                print(
+                    json.dumps({"deleted": True, "client_id": args.client_id}, indent=2)
+                )
             else:
                 print(f"Deleted client '{args.client_id}'")
             return 0
@@ -619,7 +647,9 @@ def _cmd_users(args, paths: AppPaths, file_config: FileConfig) -> int:
             deleted = UserRepository(db).delete(args.username)
         if deleted:
             if getattr(args, "json", False):
-                print(json.dumps({"deleted": True, "username": args.username}, indent=2))
+                print(
+                    json.dumps({"deleted": True, "username": args.username}, indent=2)
+                )
             else:
                 print(f"Deleted user '{args.username}'")
             return 0
@@ -633,7 +663,9 @@ def _cmd_users(args, paths: AppPaths, file_config: FileConfig) -> int:
             updated = UserRepository(db).update_password(args.username, password)
         if updated:
             if getattr(args, "json", False):
-                print(json.dumps({"updated": True, "username": args.username}, indent=2))
+                print(
+                    json.dumps({"updated": True, "username": args.username}, indent=2)
+                )
             else:
                 print(f"Updated password for user '{args.username}'")
             return 0

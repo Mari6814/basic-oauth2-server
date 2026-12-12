@@ -63,7 +63,9 @@ def test_access_token_symmetric(tmp_path: Path, db_path: str) -> None:
             redirect_uris=None,
             title=None,
         )
-        token = TokenRepository(db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS,db_path=db_path)).issue_access_token(
+        token = TokenRepository(
+            db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS, db_path=db_path)
+        ).issue_access_token(
             client=client,
             subject="client1",
             scopes=["read"],
@@ -96,7 +98,9 @@ def test_access_token_asymmetric(db_path: str) -> None:
             db,
             ServerConfig(
                 db_path=db_path,
-                signing_keys=SigningKeys.from_values(rsa=f"kid123={KEYS_DIR / 'rsa-private.pem'}"),
+                signing_keys=SigningKeys.from_values(
+                    rsa=f"kid123={KEYS_DIR / 'rsa-private.pem'}"
+                ),
             ),
         ).issue_access_token(
             client=client,
@@ -155,7 +159,9 @@ def test_access_token_missing_key(db_path: str) -> None:
             title=None,
         )
         with pytest.raises(ValueError, match="No private key configured"):
-            TokenRepository(db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS,db_path=db_path)).issue_access_token(
+            TokenRepository(
+                db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS, db_path=db_path)
+            ).issue_access_token(
                 client=client,
                 subject="client4",
                 scopes=None,
@@ -179,7 +185,12 @@ def test_create_refresh_token_for_client_persists_token(db_path: str) -> None:
         )
         user_repo.create("alice", "password")
         token = TokenRepository(
-            db, ServerConfig(signing_keys=_TEST_SIGNING_KEYS,db_path=db_path, refresh_token_expires_in=1234)
+            db,
+            ServerConfig(
+                signing_keys=_TEST_SIGNING_KEYS,
+                db_path=db_path,
+                refresh_token_expires_in=1234,
+            ),
         ).issue_refresh_token(
             client=client,
             user_id="alice",

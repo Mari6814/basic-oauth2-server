@@ -337,7 +337,9 @@ class TestHandleAuthorizationCode:
             code_challenge="challenge",
             consent_jti=secrets.token_urlsafe(32),
         )
-        with pytest.raises(InvalidClientException, match="Client authentication failed"):
+        with pytest.raises(
+            InvalidClientException, match="Client authentication failed"
+        ):
             handle_authorization_code(
                 config=config,
                 client_id="nonexistent-client",

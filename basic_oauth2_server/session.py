@@ -35,7 +35,9 @@ class Session:
 
     csrf_token: str
     username: str | None = None
-    expires_at: int = field(default_factory=lambda: int(time.time()) + SESSION_TTL_SECONDS)
+    expires_at: int = field(
+        default_factory=lambda: int(time.time()) + SESSION_TTL_SECONDS
+    )
 
     @classmethod
     def new(cls, username: str | None = None) -> "Session":

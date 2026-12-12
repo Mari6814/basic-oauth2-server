@@ -72,9 +72,7 @@ class TestSigningKeys:
             SigningKeys.from_values(rsa="nokey")
 
     def test_entries_only_include_asymmetric_keys(self) -> None:
-        keys = SigningKeys.from_values(
-            hs256="h=base64:aGVsbG8=", rsa="r=base64:a2V5"
-        )
+        keys = SigningKeys.from_values(hs256="h=base64:aGVsbG8=", rsa="r=base64:a2V5")
         entries = keys.entries()
         assert len(entries) == 1
         algorithm, material = entries[0]
@@ -218,7 +216,9 @@ class TestGetAppKey:
         key = get_app_key()
         assert key == raw
 
-    def test_reads_key_from_file(self, monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    def test_reads_key_from_file(
+        self, monkeypatch: MonkeyPatch, tmp_path: Path
+    ) -> None:
         raw = b"test-app-key-1234567890_padded!!"
         key_file = tmp_path / "app.key"
         key_file.write_text(f"base64:{base64.b64encode(raw).decode()}")

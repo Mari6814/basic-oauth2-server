@@ -40,7 +40,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Only rate limit specific endpoints
         if request.url.path in self.RATE_LIMITED_PATHS:
             forwarded_for = (
-                request.headers.get("x-forwarded-for") if self._trust_all_proxies else None
+                request.headers.get("x-forwarded-for")
+                if self._trust_all_proxies
+                else None
             )
             client_ip = (
                 forwarded_for.split(",")[0].strip()

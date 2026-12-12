@@ -568,6 +568,7 @@ class TestClientSecretAndSigningSecret:
         assert client is not None
         assert client.verify_client_secret("not-mysecret") is False
 
+
 def test_refresh_token_reuse_revokes_family(db_path: str) -> None:
     """Reusing a consumed refresh token deletes the whole rotation family."""
     with database.connect() as db:
