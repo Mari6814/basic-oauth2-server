@@ -1,6 +1,6 @@
 [project]
 name = "basic-oauth2-server"
-version = "0.1.6"
+version = "0.2.0"
 description = "A lightweight OAuth 2.0 authorization server for development and integration testing"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,7 +16,7 @@ dependencies = [
 authors = [
     { name = "Marian Plivelic", email = "marianplivelic@gmail.com" },
 ]
-keywords = ["oauth2", "server", "fastapi", "python"]
+keywords = ["oauth2", "oidc", "openid-connect", "server", "fastapi", "python"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",

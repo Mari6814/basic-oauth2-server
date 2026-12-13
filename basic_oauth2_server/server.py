@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from jws_algorithms import SymmetricAlgorithm
 
+from basic_oauth2_server import __version__
 from basic_oauth2_server.config import ServerConfig
 from basic_oauth2_server.db import (
     Client,
@@ -204,7 +205,7 @@ def _confirm_consent(claims, token_repo: TokenRepository) -> str:
 
 def create_app(config: ServerConfig) -> FastAPI:
     """Create the FastAPI application with the given configuration."""
-    app = FastAPI(title="Basic OAuth Server", version="0.1.0")
+    app = FastAPI(title="Basic OAuth Server", version=__version__)
     app.state.config = config
     app.state.login_limiter = RateLimiter(requests_per_minute=10)
 
