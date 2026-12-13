@@ -394,7 +394,7 @@ def ensure_app_key(paths: AppPaths | None = None) -> None:
     key_file.write_text(key)
     os.chmod(key_file, 0o600)
     os.environ["APP_KEY"] = key
-    print(f"APP_KEY={key}")
+    print(f"APP_KEY={key}", flush=True)
     print(
         "WARNING: APP_KEY was not set. A key was generated and stored in "
         f"'{key_file}'. Export it to keep using the same key on other machines.",

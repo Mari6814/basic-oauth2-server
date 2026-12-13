@@ -120,7 +120,10 @@ def _read_secret_arg(value: str) -> bytes:
 def _read_password(prompt: str) -> str:
     """Read a password: hidden prompt on a TTY, a stdin line otherwise."""
     if sys.stdin.isatty():
-        password = getpass.getpass(prompt)
+        try:
+            password = getpass.getpass(prompt)
+        except EOFError as error:
+            raise ValueError("password input cancelled") from error
     else:
         password = sys.stdin.readline().rstrip("\r\n")
     if not password:
@@ -128,7 +131,27 @@ def _read_password(prompt: str) -> str:
     return password
 
 
+def _print_table(headers: list[str], rows: list[list[str]]) -> None:
+    """Print a plain-text table sized to its content."""
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
+    ]
+    print(
+        " ".join(f"{header:<{widths[index]}}" for index, header in enumerate(headers))
+    )
+    print("-" * (sum(widths) + len(widths) - 1))
+    for row in rows:
+        print(" ".join(f"{value:<{widths[index]}}" for index, value in enumerate(row)))
+
+
 def _help_page(topic: list[str]) -> str:
+    for part in topic:
+        if not part or any(
+            character not in "abcdefghijklmnopqrstuvwxyz0123456789-"
+            for character in part
+        ):
+            raise ValueError(f"invalid help topic: {part}")
     name = "-".join(topic) if topic else "overview"
     path = resources.files("basic_oauth2_server").joinpath("help", f"{name}.md")
     if not path.is_file():
@@ -201,19 +224,19 @@ def main(args: list[str] | None = None) -> int:
         "--token-expires-in",
         type=int,
         default=None,
-        help="Token expiry in seconds [env: OAUTH_TOKEN_EXPIRES_IN]",
+        help="Token expiry in seconds (default: 3600) [env: OAUTH_TOKEN_EXPIRES_IN]",
     )
     serve_parser.add_argument(
         "--refresh-token-expires-in",
         type=int,
         default=None,
-        help="Refresh token expiry in seconds [env: OAUTH_REFRESH_TOKEN_EXPIRES_IN]",
+        help="Refresh token expiry in seconds (default: 2592000) [env: OAUTH_REFRESH_TOKEN_EXPIRES_IN]",
     )
     serve_parser.add_argument(
         "--rate-limit-per-minute",
         type=int,
         default=None,
-        help="Requests per minute per IP (0 disables) [env: OAUTH_RATE_LIMIT_PER_MINUTE]",
+        help="Requests per minute per IP (default: 20, 0 disables) [env: OAUTH_RATE_LIMIT_PER_MINUTE]",
     )
     serve_parser.add_argument(
         "--trust-all-proxies",
@@ -246,9 +269,16 @@ def main(args: list[str] | None = None) -> int:
         clients_subparsers, "create", help="Create a new client"
     )
     create_parser.add_argument(
-        "-i", "--id", "--client-id", dest="client_id", default=None
+        "-i",
+        "--id",
+        "--client-id",
+        dest="client_id",
+        default=None,
+        help="Client identifier (random UUID when omitted)",
     )
-    create_parser.add_argument("-t", "--title", dest="title", default=None)
+    create_parser.add_argument(
+        "-t", "--title", dest="title", default=None, help="Display title"
+    )
     create_parser.add_argument(
         "-s",
         "--client-secret",
@@ -264,6 +294,7 @@ def main(args: list[str] | None = None) -> int:
         default="HS256",
         choices=[alg.name for alg in SymmetricAlgorithm]
         + [alg.name for alg in AsymmetricAlgorithm],
+        help="JWT signing algorithm (default: HS256)",
     )
     create_parser.add_argument(
         "--public",
@@ -280,12 +311,27 @@ def main(args: list[str] | None = None) -> int:
         action="store_true",
         help="Skip the consent screen (first-party applications)",
     )
-    create_parser.add_argument("-c", "--scope", dest="scopes", action="append")
     create_parser.add_argument(
-        "-u", "--aud", "--audience", dest="audiences", action="append"
+        "-c",
+        "--scope",
+        dest="scopes",
+        action="append",
+        help="Allowed scope (repeatable)",
     )
     create_parser.add_argument(
-        "-r", "--redirect-uri", dest="redirect_uris", action="append"
+        "-u",
+        "--aud",
+        "--audience",
+        dest="audiences",
+        action="append",
+        help="Allowed audience (repeatable)",
+    )
+    create_parser.add_argument(
+        "-r",
+        "--redirect-uri",
+        dest="redirect_uris",
+        action="append",
+        help="Allowed redirect URI (repeatable)",
     )
 
     _add_parser(clients_subparsers, "list", help="List all clients")
@@ -356,14 +402,22 @@ def main(args: list[str] | None = None) -> int:
     read_only = parsed.command == "config" and parsed.config_command in (
         "paths",
         "show",
+        "cleanup",
     )
     if not read_only:
         paths.ensure_dirs()
     try:
         file_config = FileConfig.load(paths.config_file())
     except Exception as error:  # noqa: BLE001 - reported to the user
-        print(f"Error: invalid config file: {error}", file=sys.stderr)
-        return 1
+        if parsed.command == "config":
+            print(
+                f"warning: ignoring invalid configuration file: {error}",
+                file=sys.stderr,
+            )
+            file_config = FileConfig()
+        else:
+            print(f"Error: invalid config file: {error}", file=sys.stderr)
+            return 1
 
     if parsed.app_key:
         os.environ["APP_KEY"] = parsed.app_key
@@ -570,21 +624,33 @@ def _cmd_clients(args, paths: AppPaths, file_config: FileConfig) -> int:
         if not clients:
             print("No clients found.")
             return 0
-        print(
-            f"{'Client ID':<28} {'Algorithm':<10} {'Public':<7} {'Scopes':<16} {'Last used'}"
+        _print_table(
+            [
+                "Client ID",
+                "Title",
+                "Algorithm",
+                "Public",
+                "Scopes",
+                "Audiences",
+                "Redirect URIs",
+                "Last used",
+            ],
+            [
+                [
+                    client.client_id,
+                    client.title,
+                    client.algorithm,
+                    "yes" if client.is_public else "no",
+                    client.scopes or "",
+                    client.audiences or "",
+                    client.redirect_uris or "",
+                    client.last_used_at.strftime("%Y-%m-%d %H:%M")
+                    if client.last_used_at
+                    else "never",
+                ]
+                for client in clients
+            ],
         )
-        print("-" * 80)
-        for client in clients:
-            last_used = (
-                client.last_used_at.strftime("%Y-%m-%d %H:%M")
-                if client.last_used_at
-                else "never"
-            )
-            print(
-                f"{client.client_id:<28} {client.algorithm:<10} "
-                f"{'yes' if client.is_public else 'no':<7} "
-                f"{(client.scopes or ''):<16} {last_used}"
-            )
         return 0
 
     if args.clients_command == "delete":
@@ -649,10 +715,17 @@ def _cmd_users(args, paths: AppPaths, file_config: FileConfig) -> int:
         if not users:
             print("No users found.")
             return 0
-        print(f"{'Username':<32} {'Created'}")
-        print("-" * 52)
-        for user in users:
-            print(f"{user.username:<32} {user.created_at.strftime('%Y-%m-%d %H:%M')}")
+        _print_table(
+            ["Username", "Created", "Updated"],
+            [
+                [
+                    user.username,
+                    user.created_at.strftime("%Y-%m-%d %H:%M"),
+                    user.updated_at.strftime("%Y-%m-%d %H:%M"),
+                ]
+                for user in users
+            ],
+        )
         return 0
 
     if args.users_command == "delete":
@@ -763,7 +836,12 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
         except FileExistsError as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
-        print(f"Wrote {paths.config_file()}")
+        if getattr(args, "json", False):
+            print(
+                json.dumps({"created": True, "config_file": str(paths.config_file())})
+            )
+        else:
+            print(f"Wrote {paths.config_file()}")
         return 0
     if args.config_command == "cleanup":
         db_path = _db_path(args, file_config, paths)
@@ -781,20 +859,27 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
                 if path.is_file()
             }
         )
+        json_output = getattr(args, "json", False)
         if not targets:
-            print("Nothing to clean up.")
+            if json_output:
+                print(json.dumps({"removed": []}))
+            else:
+                print("Nothing to clean up.")
             return 0
-        print("The following files will be deleted:")
+        listing = sys.stderr if json_output else sys.stdout
+        print("The following files will be deleted:", file=listing)
         for path in targets:
-            print(f"  {path}")
+            print(f"  {path}", file=listing)
         if not args.yes:
             try:
                 answer = input("Continue? [y/N] ")
             except EOFError:
-                print("Aborted.")
-                return 0
+                answer = ""
             if answer.strip().lower() not in ("y", "yes"):
-                print("Aborted.")
+                if json_output:
+                    print(json.dumps({"removed": []}))
+                else:
+                    print("Aborted.")
                 return 0
         removed: list[str] = []
         for path in targets:
@@ -808,8 +893,8 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
                 directory.rmdir()
             except OSError:
                 pass
-        if getattr(args, "json", False):
-            print(json.dumps({"removed": removed}, indent=2))
+        if json_output:
+            print(json.dumps({"removed": removed}))
         else:
             print(f"Removed {len(removed)} file(s).")
         return 0
