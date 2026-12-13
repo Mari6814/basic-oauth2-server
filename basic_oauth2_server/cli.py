@@ -134,7 +134,7 @@ def _read_password(prompt: str) -> str:
 def _print_table(headers: list[str], rows: list[list[str]]) -> None:
     """Print a plain-text table sized to its content."""
     widths = [
-        max(len(headers[index]), *(len(row[index]) for row in rows))
+        max([len(headers[index]), *(len(row[index]) for row in rows)])
         for index in range(len(headers))
     ]
     print(
@@ -406,6 +406,7 @@ def main(args: list[str] | None = None) -> int:
     )
     if not read_only:
         paths.ensure_dirs()
+    config_invalid = False
     try:
         file_config = FileConfig.load(paths.config_file())
     except Exception as error:  # noqa: BLE001 - reported to the user
@@ -415,6 +416,7 @@ def main(args: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             file_config = FileConfig()
+            config_invalid = True
         else:
             print(f"Error: invalid config file: {error}", file=sys.stderr)
             return 1
@@ -435,7 +437,7 @@ def main(args: list[str] | None = None) -> int:
         if parsed.command == "auth-codes":
             return _cmd_auth_codes(parsed, paths, file_config)
         if parsed.command == "config":
-            return _cmd_config(parsed, paths, file_config)
+            return _cmd_config(parsed, paths, file_config, config_invalid)
         if parsed.command == "help":
             print(_help_page(parsed.topic))
             return 0
@@ -783,7 +785,9 @@ def _cmd_auth_codes(args, paths: AppPaths, file_config: FileConfig) -> int:
     return 0
 
 
-def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
+def _cmd_config(
+    args, paths: AppPaths, file_config: FileConfig, config_invalid: bool = False
+) -> int:
     """Handle the 'config' command."""
     if not args.config_command:
         print("Usage: basic-oauth2-server config {paths,show,init,cleanup}")
@@ -844,6 +848,13 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
             print(f"Wrote {paths.config_file()}")
         return 0
     if args.config_command == "cleanup":
+        if config_invalid and not args.db:
+            print(
+                "Error: cannot clean up with an invalid configuration file; "
+                "fix it or pass --db explicitly",
+                file=sys.stderr,
+            )
+            return 1
         db_path = _db_path(args, file_config, paths)
         targets = sorted(
             {
@@ -871,10 +882,8 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
         for path in targets:
             print(f"  {path}", file=listing)
         if not args.yes:
-            try:
-                answer = input("Continue? [y/N] ")
-            except EOFError:
-                answer = ""
+            print("Continue? [y/N] ", end="", file=sys.stderr, flush=True)
+            answer = sys.stdin.readline()
             if answer.strip().lower() not in ("y", "yes"):
                 if json_output:
                     print(json.dumps({"removed": []}))
