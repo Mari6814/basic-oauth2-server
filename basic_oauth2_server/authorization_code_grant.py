@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from basic_oauth2_server.consent_token import create_consent_token
 from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.logging_config import TRACE
 
 from .db import ClientRepository, TokenRepository
 from .exceptions import (
@@ -79,6 +80,12 @@ def handle_authorize(
     if client is None:
         raise InvalidClientException("Invalid client")
 
+    logger.log(
+        TRACE,
+        "Authorize validated client=%s redirect_uri=%s",
+        client_id,
+        redirect_uri,
+    )
     allowed_uris = client.get_redirect_uris_list()
     if not allowed_uris or redirect_uri not in allowed_uris:
         raise InvalidRequestException("redirect_uri not registered for this client")
@@ -130,6 +137,9 @@ def handle_authorize(
         config=config,
     )
 
+    logger.debug(
+        "Consent token issued: client=%s user=%s", client_id, authorized_username
+    )
     return {
         "type": "consent",
         "message": f"Application '{client.title}' is requesting access.",
@@ -263,6 +273,12 @@ def handle_authorization_code(
         code_verifier, auth_code.code_challenge, auth_code.code_challenge_method
     ):
         raise InvalidGrantException("PKCE code_verifier validation failed")
+    logger.log(
+        TRACE,
+        "Authorization code validated: client=%s user=%s",
+        client_id,
+        auth_code.user_id,
+    )
 
     user_id = auth_code.user_id
     auth_code_audience = auth_code.audience

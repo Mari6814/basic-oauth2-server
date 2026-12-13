@@ -41,7 +41,7 @@ def handle_client_credentials(
             if requested_scope not in allowed_scopes
         ]
         if invalid_scopes:
-            logger.warning(
+            logger.info(
                 "Client %s requested invalid scopes: %s",
                 client_id,
                 ", ".join(invalid_scopes),

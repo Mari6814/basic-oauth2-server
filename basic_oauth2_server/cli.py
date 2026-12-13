@@ -24,6 +24,7 @@ from .db import (
     init_db,
 )
 from .jwt import get_algorithm
+from .logging_config import configure as configure_logging
 from .utils import decode_prefixed_utf8
 
 
@@ -178,6 +179,13 @@ def main(args: list[str] | None = None) -> int:
 
     # serve command
     serve_parser = _add_parser(subparsers, "serve", help="Start the OAuth server")
+    serve_parser.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="Increase log verbosity: -v info, -vv debug, -vvv trace",
+    )
     serve_parser.add_argument(
         "--port",
         type=int,
@@ -388,6 +396,7 @@ def _cmd_serve(args, paths: AppPaths, file_config: FileConfig) -> int:
     """Handle the 'serve' command."""
     from basic_oauth2_server.server import run_server
 
+    log_level = configure_logging(args.verbose)
     host = _pick(args.host, file_config.host, "OAUTH_HOST", "127.0.0.1")
     port = _pick(args.port, file_config.port, "OAUTH_PORT", 8080, int)
     issuer_host = (
@@ -444,7 +453,7 @@ def _cmd_serve(args, paths: AppPaths, file_config: FileConfig) -> int:
         trust_all_proxies=args.trust_all_proxies,
     )
 
-    run_server(config)
+    run_server(config, log_level=log_level)
     return 0
 
 

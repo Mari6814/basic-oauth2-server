@@ -62,7 +62,7 @@ class RateLimiter:
         now = time.time()
         tracker[:] = [ts for ts in tracker if now - ts < self.window_size]
         if len(tracker) >= self.requests_per_minute:
-            logger.warning(
+            logger.info(
                 "Rate limit exceeded for IP %s: %d requests in %d seconds",
                 client_ip,
                 len(tracker),

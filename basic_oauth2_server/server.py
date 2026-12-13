@@ -35,6 +35,7 @@ from basic_oauth2_server.exceptions import (
     OAuth2Exception,
 )
 from basic_oauth2_server.jwks import build_jwks
+from basic_oauth2_server.logging_config import TRACE
 from basic_oauth2_server.jwt import (
     decode_jwt_without_verification,
     get_algorithm,
@@ -251,7 +252,9 @@ def create_app(config: ServerConfig) -> FastAPI:
         _request: Request, exc: OAuth2Exception
     ) -> JSONResponse:
         if exc.status_code not in [401, 403]:
-            logger.warning(
+            level = logging.ERROR if exc.status_code >= 500 else logging.INFO
+            logger.log(
+                level,
                 "OAuth error: %s (%s) - %s",
                 exc.error,
                 exc.status_code,
@@ -377,6 +380,12 @@ def create_app(config: ServerConfig) -> FastAPI:
                 403, "insufficient_scope", "The openid scope is required"
             )
         subject = verified.get("sub", "")
+        logger.info(
+            "Userinfo requested: subject=%s client=%s scopes=%s",
+            subject,
+            token_client_id,
+            " ".join(scopes),
+        )
         content = {"sub": subject}
         if "profile" in scopes:
             content["preferred_username"] = subject
@@ -418,11 +427,27 @@ def create_app(config: ServerConfig) -> FastAPI:
             raise InvalidRequestException("Missing code_challenge (PKCE is required)")
         _validate_code_challenge(code_challenge)
 
+        logger.info(
+            "Authorization request: client=%s response_type=%s scope=%s prompt=%s",
+            client_id,
+            response_type,
+            scope or "",
+            prompt or "",
+        )
+        logger.log(
+            TRACE,
+            "Authorization details: redirect_uri=%s code_challenge_method=%s audience=%s",
+            redirect_uri,
+            code_challenge_method,
+            audience or "",
+        )
+
         challenge = 'Basic realm="OAuth Authorization"'
         if "login" in prompts or "select_account" in prompts:
             challenge += ", stale=true"
 
         if user is None:
+            logger.info("Authorization login required: client=%s", client_id)
             if "none" in prompts:
                 raise _login_required_redirect(
                     client_repo, client_id, redirect_uri, state
@@ -435,6 +460,7 @@ def create_app(config: ServerConfig) -> FastAPI:
 
         # Basic auth is the login: only failed attempts consume the rate limit.
         if not verify_user_credentials(user_repo, user.username, user.password):
+            logger.info("Login failed: user=%s client=%s", user.username, client_id)
             limiter: RateLimiter = request.app.state.login_limiter
             client_ip = _client_ip(request, app_config.trust_all_proxies)
             if limiter.is_rate_limited(client_ip):
@@ -459,6 +485,7 @@ def create_app(config: ServerConfig) -> FastAPI:
                 headers={"WWW-Authenticate": challenge},
             )
 
+        logger.info("Login succeeded: user=%s client=%s", user.username, client_id)
         consent_data = handle_authorize(
             authorized_username=user.username,
             client_id=client_id,
@@ -475,6 +502,7 @@ def create_app(config: ServerConfig) -> FastAPI:
 
         client = client_repo.get(client_id)
         if client is not None and client.skip_consent:
+            logger.info("Consent skipped: user=%s client=%s", user.username, client_id)
             claims = verify_consent_token(
                 consent_data["consent_token"], config=app_config
             )
@@ -482,6 +510,12 @@ def create_app(config: ServerConfig) -> FastAPI:
                 _confirm_consent(claims, token_repo), status_code=302
             )
 
+        logger.debug(
+            "Consent requested: user=%s client=%s scopes=%s",
+            user.username,
+            client_id,
+            " ".join(consent_data["requested_scopes"]),
+        )
         if "text/html" in request.headers.get("accept", "").lower():
             secure = app_config.app_url.startswith("https://")
             csrf = request.cookies.get(cookie_name(secure)) or secrets.token_urlsafe(32)
@@ -522,12 +556,14 @@ def create_app(config: ServerConfig) -> FastAPI:
     ) -> RedirectResponse:
         """Confirm or deny a consent form submitted from the HTML page."""
         if user is None:
+            logger.info("Consent login required")
             raise HTTPException(
                 status_code=401,
                 detail="Invalid credentials",
                 headers={"WWW-Authenticate": 'Basic realm="OAuth Authorization"'},
             )
         if not verify_user_credentials(user_repo, user.username, user.password):
+            logger.info("Consent login failed: user=%s", user.username)
             raise HTTPException(
                 status_code=401,
                 detail="Invalid credentials",
@@ -536,13 +572,18 @@ def create_app(config: ServerConfig) -> FastAPI:
         secure = app_config.app_url.startswith("https://")
         csrf_cookie = request.cookies.get(cookie_name(secure))
         if csrf_cookie is None:
+            logger.info("Consent CSRF cookie missing: user=%s", user.username)
             raise HTTPException(status_code=403, detail="Missing CSRF cookie")
         if not hmac.compare_digest(csrf_token.encode(), csrf_cookie.encode()):
+            logger.warning("Consent CSRF token mismatch: user=%s", user.username)
             raise HTTPException(status_code=403, detail="Invalid CSRF token")
         claims = verify_consent_token(consent_token, config=app_config)
         if claims.username != user.username:
             raise HTTPException(status_code=403, detail="Consent user mismatch")
         if decision != "approve":
+            logger.info(
+                "Consent denied: user=%s client=%s", claims.username, claims.client_id
+            )
             parsed = urlparse(claims.redirect_uri)
             query = parse_qs(parsed.query)
             query["error"] = ["access_denied"]
@@ -551,6 +592,9 @@ def create_app(config: ServerConfig) -> FastAPI:
             target = parsed._replace(query=urlencode(query, doseq=True)).geturl()
             response = RedirectResponse(target, status_code=302)
         else:
+            logger.info(
+                "Consent approved: user=%s client=%s", claims.username, claims.client_id
+            )
             response = RedirectResponse(
                 _confirm_consent(claims, token_repo), status_code=302
             )
@@ -577,6 +621,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             raise InvalidRequestException("Missing consent token")
 
         if not verify_user_credentials(user_repo, user.username, user.password):
+            logger.info("Consent confirm login failed: user=%s", user.username)
             raise HTTPException(
                 status_code=401,
                 detail="Invalid credentials",
@@ -589,6 +634,9 @@ def create_app(config: ServerConfig) -> FastAPI:
                 detail="Forbidden: token user does not match authenticated user",
             )
 
+        logger.info(
+            "Consent confirmed: user=%s client=%s", user.username, claims.client_id
+        )
         return RedirectResponse(_confirm_consent(claims, token_repo), status_code=302)
 
     @app.post("/oauth2/token")
@@ -629,6 +677,9 @@ def create_app(config: ServerConfig) -> FastAPI:
             raise InvalidClientException(
                 "Client authentication failed: missing client_id"
             )
+        logger.debug(
+            "Token request: grant_type=%s client=%s", grant_type, effective_client_id
+        )
 
         match grant_type:
             case "client_credentials":
@@ -686,6 +737,11 @@ def create_app(config: ServerConfig) -> FastAPI:
             client_repo=client_repo,
             authenticated_client_id=client.client_id,
         )
+        logger.debug(
+            "Token introspection: client=%s active=%s",
+            client.client_id,
+            claims is not None,
+        )
         if claims is None:
             return JSONResponse(content={"active": False})
         return JSONResponse(content={"active": True, **claims})
@@ -709,6 +765,11 @@ def create_app(config: ServerConfig) -> FastAPI:
             client_credentials=client_credentials,
             client_repo=client_repo,
         )
+        logger.info(
+            "Token revocation requested: client=%s token_type_hint=%s",
+            client.client_id,
+            token_type_hint or "",
+        )
         if token_type_hint is not None and token_type_hint != "refresh_token":
             raise OAuth2Exception(
                 "unsupported_token_type",
@@ -718,6 +779,7 @@ def create_app(config: ServerConfig) -> FastAPI:
 
         if token_repo.refresh_token_client(token) == client.client_id:
             token_repo.delete_refresh_token(token)
+            logger.info("Refresh token revoked: client=%s", client.client_id)
         return JSONResponse(content={})
 
     return app
@@ -749,7 +811,9 @@ def _validate_client_algorithms(config: ServerConfig) -> None:
         )
 
 
-def run_server(config: ServerConfig) -> None:  # pragma: no cover
+def run_server(
+    config: ServerConfig, log_level: str = "warning"
+) -> None:  # pragma: no cover
     """Run the OAuth server, recording the bound port in ``server.json``."""
     import json
     import socket
@@ -793,7 +857,15 @@ def run_server(config: ServerConfig) -> None:  # pragma: no cover
     info_file.write_text(json.dumps(info, indent=2))
     os.chmod(info_file, 0o600)
     print(f"Starting OAuth server on http://{config.host}:{config.port}")
-    server = uvicorn.Server(uvicorn.Config(app, host=config.host, port=config.port))
+    logger.info("Starting OAuth server on http://%s:%s", config.host, config.port)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=config.host,
+            port=config.port,
+            log_level=log_level,
+        )
+    )
 
     import signal
 
