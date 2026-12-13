@@ -766,7 +766,7 @@ class TokenRepository:
 
 def _restrict_database_permissions(db_path: str) -> None:
     """Keep the database and its SQLite side files private to the owner."""
-    for suffix in ("", "-wal", "-shm"):
+    for suffix in ("", "-wal", "-shm", "-journal"):
         path = Path(f"{db_path}{suffix}")
         if path.exists():
             try:
@@ -822,8 +822,6 @@ class Database:
                 "Database not configured. Call database.configure(db_path) first."
             )
         logger.debug("New DB session created")
-        if self._db_path:
-            _restrict_database_permissions(self._db_path)
         return DbSession(self._session_factory())
 
     def reset(self) -> None:
