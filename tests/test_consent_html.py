@@ -246,7 +246,6 @@ def test_consent_endpoint_requires_valid_credentials(client: TestClient) -> None
     assert response.status_code == 401
 
 
-
 def test_consent_token_user_mismatch_is_rejected(client: TestClient) -> None:
     """Bob's valid session cannot approve alice's consent token."""
     with database.connect() as db:
@@ -284,5 +283,3 @@ def test_consent_token_user_mismatch_is_rejected(client: TestClient) -> None:
 def test_unknown_template_raises() -> None:
     with pytest.raises(ValueError, match="Unknown template"):
         render("nope")
-
-
