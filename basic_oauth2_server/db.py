@@ -8,6 +8,7 @@ import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from jws_algorithms import SymmetricAlgorithm
 from sqlalchemy import (
@@ -690,8 +691,18 @@ class TokenRepository:
             raise ValueError("OpenID Connect requires an asymmetric signing algorithm")
         private_key, kid = self._config.load_private_key(algorithm)
         now = int(datetime.now(timezone.utc).timestamp())
-        digest = hashlib.sha256(access_token.encode("ascii")).digest()
-        at_hash = base64.urlsafe_b64encode(digest[:16]).rstrip(b"=").decode("ascii")
+        name = algorithm.name
+        if name.endswith("384"):
+            digest = hashlib.sha384(access_token.encode("ascii")).digest()
+        elif name.endswith("512") or name == "EdDSA":
+            digest = hashlib.sha512(access_token.encode("ascii")).digest()
+        else:
+            digest = hashlib.sha256(access_token.encode("ascii")).digest()
+        at_hash = (
+            base64.urlsafe_b64encode(digest[: len(digest) // 2])
+            .rstrip(b"=")
+            .decode("ascii")
+        )
         claims: dict[str, object] = {
             "iss": self._config.app_url,
             "sub": subject,
@@ -753,6 +764,17 @@ class TokenRepository:
         return token
 
 
+def _restrict_database_permissions(db_path: str) -> None:
+    """Keep the database and its SQLite side files private to the owner."""
+    for suffix in ("", "-wal", "-shm"):
+        path = Path(f"{db_path}{suffix}")
+        if path.exists():
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+
+
 def _set_sqlite_pragma(dbapi_connection: object, _connection_record: object) -> None:
     """Set SQLite pragmas for better performance and safety."""
     # TODO: Fix `object has no attribute "cursor"`
@@ -786,6 +808,7 @@ class Database:
         if engine.dialect.name == "sqlite":
             event.listen(engine, "connect", _set_sqlite_pragma)
         Base.metadata.create_all(engine)
+        _restrict_database_permissions(db_path)
 
         self._db_path = db_path
         self._engine = engine
@@ -799,6 +822,8 @@ class Database:
                 "Database not configured. Call database.configure(db_path) first."
             )
         logger.debug("New DB session created")
+        if self._db_path:
+            _restrict_database_permissions(self._db_path)
         return DbSession(self._session_factory())
 
     def reset(self) -> None:
