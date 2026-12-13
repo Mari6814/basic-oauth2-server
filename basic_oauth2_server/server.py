@@ -7,7 +7,7 @@ import secrets
 import time
 from collections.abc import Generator
 from typing import Annotated, Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives import serialization
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
@@ -49,6 +49,7 @@ from basic_oauth2_server.middleware import (
 from basic_oauth2_server.rate_limiter import RateLimiter
 from basic_oauth2_server.csrf import CSRF_TTL_SECONDS, cookie_name
 from basic_oauth2_server.templates import render
+from basic_oauth2_server.utils import append_query_params
 
 from .authorization_code_grant import (
     handle_authorization_code,
@@ -82,7 +83,8 @@ def _parse_prompts(prompt: str | None) -> list[str]:
 
 def _validate_code_challenge(code_challenge: str) -> None:
     valid = 43 <= len(code_challenge) <= 128 and all(
-        character.isalnum() or character in "-._~" for character in code_challenge
+        character.isascii() and (character.isalnum() or character in "-._~")
+        for character in code_challenge
     )
     if not valid:
         raise InvalidRequestException(
@@ -241,10 +243,12 @@ def create_app(config: ServerConfig) -> FastAPI:
         "introspection_endpoint_auth_methods_supported": [
             "client_secret_basic",
             "client_secret_post",
+            "none",
         ],
         "revocation_endpoint_auth_methods_supported": [
             "client_secret_basic",
             "client_secret_post",
+            "none",
         ],
     }
     events.server_initialized(db_path=str(config.db_path))
@@ -271,7 +275,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         if exc.state:
             params["state"] = exc.state
         return RedirectResponse(
-            url=f"{exc.redirect_uri}?{urlencode(params)}",
+            url=append_query_params(exc.redirect_uri, params),
             status_code=302,
         )
 
@@ -499,13 +503,23 @@ def create_app(config: ServerConfig) -> FastAPI:
         )
 
         client = client_repo.get(client_id)
-        if client is not None and client.skip_consent:
+        skip_consent = (
+            client is not None and client.skip_consent and "consent" not in prompts
+        )
+        if skip_consent:
             events.consent_skipped(username=user.username, client_id=client_id)
             claims = verify_consent_token(
                 consent_data["consent_token"], config=app_config
             )
             return RedirectResponse(
                 _confirm_consent(claims, token_repo), status_code=302
+            )
+        if "none" in prompts:
+            raise AuthorizationRedirectException(
+                redirect_uri=redirect_uri,
+                error="consent_required",
+                description="User consent is required",
+                state=state,
             )
 
         events.consent_requested(
@@ -524,7 +538,7 @@ def create_app(config: ServerConfig) -> FastAPI:
                     user=consent_data["user"],
                     title=consent_data["title"],
                     client_id=consent_data["client_id"],
-                    scopes=" ".join(consent_data["requested_scopes"]) or "default",
+                    scopes=" ".join(consent_data["requested_scopes"]) or "basic",
                     redirect_uri=consent_data["redirect_uri"],
                 ),
                 headers=dict(_PAGE_HEADERS),
@@ -582,12 +596,10 @@ def create_app(config: ServerConfig) -> FastAPI:
             raise HTTPException(status_code=403, detail="Consent user mismatch")
         if decision != "approve":
             events.consent_denied(username=claims.username, client_id=claims.client_id)
-            parsed = urlparse(claims.redirect_uri)
-            query = parse_qs(parsed.query)
-            query["error"] = ["access_denied"]
-            if claims.state:
-                query["state"] = [claims.state]
-            target = parsed._replace(query=urlencode(query, doseq=True)).geturl()
+            target = append_query_params(
+                claims.redirect_uri,
+                {"error": "access_denied", "state": claims.state},
+            )
             response = RedirectResponse(target, status_code=302)
         else:
             events.consent_approved(
