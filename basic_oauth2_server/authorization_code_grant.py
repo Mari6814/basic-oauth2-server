@@ -4,7 +4,6 @@ import base64
 import hashlib
 import logging
 from typing import Literal
-from urllib.parse import urlencode
 
 from basic_oauth2_server.consent_token import create_consent_token
 from basic_oauth2_server.config import ServerConfig
@@ -12,6 +11,7 @@ from basic_oauth2_server.events import events
 from basic_oauth2_server.logging_config import TRACE
 
 from .db import ClientRepository, TokenRepository
+from .utils import append_query_params
 from .exceptions import (
     AuthorizationRedirectException,
     InvalidClientException,
@@ -190,7 +190,7 @@ def handle_authorize_confirm(
     params = {"code": code}
     if state is not None:
         params["state"] = state
-    redirect_url = f"{redirect_uri}?{urlencode(params)}"
+    redirect_url = append_query_params(redirect_uri, params)
     events.authorization_code_issued(client_id=client_id, user_id=username)
     return redirect_url
 
@@ -406,7 +406,11 @@ def _verify_pkce(
 ) -> bool:
     """Verify a PKCE code_verifier against the stored code_challenge."""
     if code_challenge_method == "S256":
-        digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+        try:
+            encoded = code_verifier.encode("ascii")
+        except UnicodeEncodeError:
+            return False
+        digest = hashlib.sha256(encoded).digest()
         computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
         return computed == code_challenge
     return False

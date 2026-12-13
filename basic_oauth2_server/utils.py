@@ -2,6 +2,17 @@
 
 import base64
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlparse
+
+
+def append_query_params(url: str, params: dict[str, str | None]) -> str:
+    """Merge parameters into a URL's query string, preserving existing ones."""
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    for key, value in params.items():
+        if value is not None:
+            query[key] = [value]
+    return parsed._replace(query=urlencode(query, doseq=True)).geturl()
 
 
 def decode_prefixed_utf8(value: str, allow_from_file: bool = False) -> bytes:
