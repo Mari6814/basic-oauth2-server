@@ -97,7 +97,7 @@ def test_html_consent_flow(client: TestClient) -> None:
     )
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/html")
-    cookie = response.cookies.get("oauth_session")
+    cookie = response.cookies.get("oauth_csrf")
     assert cookie is not None
     csrf = _hidden(response.text, "csrf_token")
     consent = _hidden(response.text, "consent_token")
@@ -112,9 +112,8 @@ def test_html_consent_flow(client: TestClient) -> None:
         in response.text
     )
     assert "credentials stay with" not in response.text
-    assert '<a href="/logout">' in response.text
-    # Encrypted cookie must not leak the CSRF token or the username.
-    assert csrf not in cookie
+    # Double-submit cookie: it carries the same token as the form.
+    assert cookie == csrf
     assert "alice" not in cookie
 
     approved = client.post(
@@ -125,7 +124,7 @@ def test_html_consent_flow(client: TestClient) -> None:
             "decision": "approve",
         },
         headers=_basic("alice", "secret"),
-        cookies={"oauth_session": cookie},
+        cookies={"oauth_csrf": cookie},
         follow_redirects=False,
     )
     assert approved.status_code == 302, approved.text
@@ -154,7 +153,7 @@ def test_html_consent_flow(client: TestClient) -> None:
             "decision": "approve",
         },
         headers=_basic("alice", "secret"),
-        cookies={"oauth_session": cookie},
+        cookies={"oauth_csrf": cookie},
         follow_redirects=False,
     )
     assert rejected.status_code == 403
@@ -219,7 +218,7 @@ def test_consent_denied_redirects_with_access_denied(client: TestClient) -> None
         params=params,
         headers={**_basic("alice", "secret"), "Accept": "text/html"},
     )
-    cookie = response.cookies.get("oauth_session")
+    cookie = response.cookies.get("oauth_csrf")
     csrf = _hidden(response.text, "csrf_token")
     consent = _hidden(response.text, "consent_token")
 
@@ -227,7 +226,7 @@ def test_consent_denied_redirects_with_access_denied(client: TestClient) -> None
         "/authorize/consent",
         data={"csrf_token": csrf, "consent_token": consent, "decision": "deny"},
         headers=_basic("alice", "secret"),
-        cookies={"oauth_session": cookie},
+        cookies={"oauth_csrf": cookie},
         follow_redirects=False,
     )
     assert denied.status_code == 302, denied.text
@@ -247,30 +246,6 @@ def test_consent_endpoint_requires_valid_credentials(client: TestClient) -> None
     assert response.status_code == 401
 
 
-def test_consent_session_user_mismatch_is_rejected(client: TestClient) -> None:
-    """A session bound to alice cannot be used with bob's credentials."""
-    with database.connect() as db:
-        UserRepository(db).create("bob", "secret")
-    params, _ = _authorize_params()
-    response = client.get(
-        "/authorize",
-        params=params,
-        headers={**_basic("alice", "secret"), "Accept": "text/html"},
-    )
-    cookie = response.cookies.get("oauth_session")
-    csrf = _hidden(response.text, "csrf_token")
-    consent = _hidden(response.text, "consent_token")
-
-    response = client.post(
-        "/authorize/consent",
-        data={"csrf_token": csrf, "consent_token": consent, "decision": "approve"},
-        headers=_basic("bob", "secret"),
-        cookies={"oauth_session": cookie},
-        follow_redirects=False,
-    )
-    assert response.status_code == 403
-    assert "Session user mismatch" in response.text
-
 
 def test_consent_token_user_mismatch_is_rejected(client: TestClient) -> None:
     """Bob's valid session cannot approve alice's consent token."""
@@ -288,7 +263,7 @@ def test_consent_token_user_mismatch_is_rejected(client: TestClient) -> None:
         params=params,
         headers={**_basic("bob", "secret"), "Accept": "text/html"},
     )
-    bob_cookie = bob_page.cookies.get("oauth_session")
+    bob_cookie = bob_page.cookies.get("oauth_csrf")
     bob_csrf = _hidden(bob_page.text, "csrf_token")
 
     response = client.post(
@@ -299,7 +274,7 @@ def test_consent_token_user_mismatch_is_rejected(client: TestClient) -> None:
             "decision": "approve",
         },
         headers=_basic("bob", "secret"),
-        cookies={"oauth_session": bob_cookie},
+        cookies={"oauth_csrf": bob_cookie},
         follow_redirects=False,
     )
     assert response.status_code == 403
@@ -311,33 +286,3 @@ def test_unknown_template_raises() -> None:
         render("nope")
 
 
-def test_index_page_and_logout(client: TestClient) -> None:
-    """GET / shows who you are; GET /logout marks the browser signed out."""
-    anonymous = client.get("/")
-    assert anonymous.status_code == 401
-    assert anonymous.headers["www-authenticate"].startswith("Basic")
-
-    index = client.get("/", headers=_basic("alice", "secret"))
-    assert index.status_code == 200, index.text
-    assert "logged in as alice" in index.text
-    assert '<a href="/logout">' in index.text
-
-    logout = client.get("/logout", headers=_basic("alice", "secret"))
-    assert logout.status_code == 200, logout.text
-    assert "Signed out" in logout.text
-    cookies = logout.headers.get_list("set-cookie")
-    assert any("Max-Age=0" in value for value in cookies)
-    assert any("logged_out=1" in value for value in cookies)
-
-    # The browser still sends Basic credentials, but the marker keeps the
-    # index page signed out until the user explicitly signs in again.
-    after_logout = client.get("/", headers=_basic("alice", "secret"))
-    assert after_logout.status_code == 200
-    assert "Signed out" in after_logout.text
-
-    signin = client.get("/signin", headers=_basic("alice", "secret"), follow_redirects=False)
-    assert signin.status_code == 303
-
-    assert client.get("/", headers=_basic("alice", "wrong")).status_code == 401
-    # Logout itself never requires valid credentials.
-    assert client.get("/logout", headers=_basic("alice", "wrong")).status_code == 200

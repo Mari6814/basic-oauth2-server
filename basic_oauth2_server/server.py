@@ -3,6 +3,7 @@
 import hmac
 import logging
 import os
+import secrets
 import time
 from collections.abc import Generator
 from typing import Annotated, Any
@@ -14,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from jws_algorithms import SymmetricAlgorithm
 
-from basic_oauth2_server.config import ServerConfig, get_app_key
+from basic_oauth2_server.config import ServerConfig
 from basic_oauth2_server.db import (
     Client,
     ClientRepository,
@@ -43,12 +44,7 @@ from basic_oauth2_server.middleware import (
     TokenCacheControlMiddleware,
 )
 from basic_oauth2_server.rate_limiter import RateLimiter
-from basic_oauth2_server.session import (
-    SESSION_COOKIE,
-    SESSION_TTL_SECONDS,
-    Session,
-    SessionCodec,
-)
+from basic_oauth2_server.csrf import CSRF_TTL_SECONDS, cookie_name
 from basic_oauth2_server.templates import render
 
 from .authorization_code_grant import (
@@ -176,21 +172,14 @@ def _client_ip(request: Request, trust_all_proxies: bool) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _session_from_request(request: Request, codec: SessionCodec) -> Session | None:
-    value = request.cookies.get(SESSION_COOKIE)
-    return codec.decode(value) if value else None
-
-
-def _set_session_cookie(
-    response: Response, session: Session, codec: SessionCodec, config: ServerConfig
-) -> None:
+def _set_csrf_cookie(response: Response, value: str, secure: bool) -> None:
     response.set_cookie(
-        SESSION_COOKIE,
-        codec.encode(session),
+        cookie_name(secure),
+        value,
         httponly=True,
         samesite="lax",
-        max_age=SESSION_TTL_SECONDS,
-        secure=config.app_url.startswith("https://"),
+        max_age=CSRF_TTL_SECONDS,
+        secure=secure,
         path="/",
     )
 
@@ -217,7 +206,6 @@ def create_app(config: ServerConfig) -> FastAPI:
     """Create the FastAPI application with the given configuration."""
     app = FastAPI(title="Basic OAuth Server", version="0.1.0")
     app.state.config = config
-    app.state.session_codec = SessionCodec(get_app_key())
     app.state.login_limiter = RateLimiter(requests_per_minute=10)
 
     app.add_middleware(TokenCacheControlMiddleware)
@@ -302,53 +290,6 @@ def create_app(config: ServerConfig) -> FastAPI:
     async def health_endpoint() -> JSONResponse:
         """Liveness probe."""
         return JSONResponse(content={"status": "ok"})
-
-    @app.get("/")
-    async def index_endpoint(
-        request: Request,
-        user: Annotated[HTTPBasicCredentials | None, Depends(authorize_security)],
-        user_repo: UserRepo,
-    ) -> Response:
-        """Show who the browser is signed in as, with a logout link."""
-        if request.cookies.get("logged_out"):
-            return HTMLResponse(render("logout"), headers=dict(_PAGE_HEADERS))
-        if user is None or not verify_user_credentials(
-            user_repo, user.username, user.password
-        ):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid credentials",
-                headers={"WWW-Authenticate": 'Basic realm="OAuth Authorization"'},
-            )
-        return HTMLResponse(
-            render("index", user=user.username),
-            headers=dict(_PAGE_HEADERS),
-        )
-
-    @app.get("/logout")
-    async def logout_endpoint() -> Response:
-        """Clear the session and mark the browser as logged out."""
-        response: Response = HTMLResponse(
-            render("logout"),
-            headers=dict(_PAGE_HEADERS),
-        )
-        response.delete_cookie(SESSION_COOKIE, path="/")
-        response.set_cookie(
-            "logged_out",
-            "1",
-            httponly=True,
-            samesite="lax",
-            max_age=3600,
-            path="/",
-        )
-        return response
-
-    @app.get("/signin")
-    async def signin_endpoint() -> Response:
-        """Clear the logged-out marker so Basic auth can sign in again."""
-        response = RedirectResponse("/", status_code=303, headers=dict(_PAGE_HEADERS))
-        response.delete_cookie("logged_out", path="/")
-        return response
 
     @app.get("/.well-known/oauth-authorization-server")
     async def oauth_authorization_server_metadata_endpoint() -> JSONResponse:
@@ -541,14 +482,12 @@ def create_app(config: ServerConfig) -> FastAPI:
             )
 
         if "text/html" in request.headers.get("accept", "").lower():
-            codec: SessionCodec = request.app.state.session_codec
-            session = _session_from_request(request, codec)
-            if session is None or session.username != user.username:
-                session = Session.new(user.username)
+            secure = app_config.app_url.startswith("https://")
+            csrf = request.cookies.get(cookie_name(secure)) or secrets.token_urlsafe(32)
             response = HTMLResponse(
                 render(
                     "consent",
-                    csrf_token=session.csrf_token,
+                    csrf_token=csrf,
                     consent_token=consent_data["consent_token"],
                     user=consent_data["user"],
                     title=consent_data["title"],
@@ -558,7 +497,7 @@ def create_app(config: ServerConfig) -> FastAPI:
                 ),
                 headers=dict(_PAGE_HEADERS),
             )
-            _set_session_cookie(response, session, codec, app_config)
+            _set_csrf_cookie(response, csrf, secure)
             return response
 
         return JSONResponse(
@@ -593,11 +532,11 @@ def create_app(config: ServerConfig) -> FastAPI:
                 detail="Invalid credentials",
                 headers={"WWW-Authenticate": 'Basic realm="OAuth Authorization"'},
             )
-        codec: SessionCodec = request.app.state.session_codec
-        session = _session_from_request(request, codec)
-        if session is None or session.username != user.username:
-            raise HTTPException(status_code=403, detail="Session user mismatch")
-        if not hmac.compare_digest(csrf_token, session.csrf_token):
+        secure = app_config.app_url.startswith("https://")
+        csrf_cookie = request.cookies.get(cookie_name(secure))
+        if csrf_cookie is None:
+            raise HTTPException(status_code=403, detail="Missing CSRF cookie")
+        if not hmac.compare_digest(csrf_token.encode(), csrf_cookie.encode()):
             raise HTTPException(status_code=403, detail="Invalid CSRF token")
         claims = verify_consent_token(consent_token, config=app_config)
         if claims.username != user.username:
@@ -614,7 +553,6 @@ def create_app(config: ServerConfig) -> FastAPI:
             response = RedirectResponse(
                 _confirm_consent(claims, token_repo), status_code=302
             )
-        response.delete_cookie(SESSION_COOKIE, path="/")
         return response
 
     @app.post("/authorize/confirm")
