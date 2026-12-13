@@ -516,6 +516,10 @@ class TestHelpCommand:
         assert main(["help", "bogus", "topic"]) == 1
         assert "no help page" in capsys.readouterr().err
 
+    def test_help_rejects_path_traversal(self, capsys: CaptureFixture[str]) -> None:
+        assert main(["help", "../../../etc/passwd"]) == 1
+        assert "invalid help topic" in capsys.readouterr().err
+
 
 class TestErrorReporting:
     def test_invalid_config_file_is_reported(

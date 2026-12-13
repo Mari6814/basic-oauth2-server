@@ -73,12 +73,15 @@ def test_get_reset_time_is_oldest_plus_window():
     assert before + 60 <= reset <= before + 61
 
 
-def test_at_capacity_allows_new_ip_through():
+def test_at_capacity_evicts_oldest_bucket():
     limiter = RateLimiter(requests_per_minute=5, maxsize=2)
     limiter.is_rate_limited("1.1.1.1")
     limiter.is_rate_limited("2.2.2.2")
-    # Tracker is full — new IP must be allowed through (not blocked)
+    # Tracker is full: the oldest bucket is evicted, the map stays bounded.
     assert limiter.is_rate_limited("3.3.3.3") is False
+    assert "1.1.1.1" not in limiter._trackers
+    assert "3.3.3.3" in limiter._trackers
+    assert len(limiter._trackers) == 2
 
 
 def test_eviction_frees_slot_for_new_ip(monkeypatch) -> None:

@@ -5,7 +5,23 @@ import base64
 
 import pytest
 
-from basic_oauth2_server.utils import decode_prefixed_utf8
+from basic_oauth2_server.utils import append_query_params, decode_prefixed_utf8
+
+
+def test_append_query_params_preserves_existing_values() -> None:
+    result = append_query_params(
+        "http://localhost/callback?tenant=acme#fragment",
+        {"code": "abc", "state": None},
+    )
+    assert result == "http://localhost/callback?tenant=acme&code=abc#fragment"
+
+
+def test_append_query_params_replaces_duplicate_keys() -> None:
+    result = append_query_params(
+        "http://localhost/callback?error=old&keep=1",
+        {"error": "access_denied"},
+    )
+    assert result == "http://localhost/callback?error=access_denied&keep=1"
 
 
 def test_decode_plain_text_is_rejected() -> None:
