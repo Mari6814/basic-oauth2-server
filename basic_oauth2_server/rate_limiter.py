@@ -29,13 +29,15 @@ class RateLimiter:
 
     def _get_tracker(self, client_ip: str) -> list[float] | None:
         if client_ip in self._trackers:
-            return self._trackers[client_ip]
-        if len(self._trackers) >= self.maxsize:
+            tracker = self._trackers.pop(client_ip)
+            self._trackers[client_ip] = tracker
+            return tracker
+        if self.maxsize > 0 and len(self._trackers) >= self.maxsize:
             self._evict_expired()
-        if len(self._trackers) >= self.maxsize:
-            events.rate_limit_capacity(ip=client_ip, max_entries=self.maxsize)
-            oldest = next(iter(self._trackers))
-            del self._trackers[oldest]
+            if len(self._trackers) >= self.maxsize:
+                events.rate_limit_capacity(ip=client_ip, max_entries=self.maxsize)
+                oldest = next(iter(self._trackers))
+                del self._trackers[oldest]
         self._trackers[client_ip] = []
         return self._trackers[client_ip]
 
