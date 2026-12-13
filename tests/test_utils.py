@@ -21,7 +21,7 @@ def test_append_query_params_replaces_duplicate_keys() -> None:
         "http://localhost/callback?error=old&keep=1",
         {"error": "access_denied"},
     )
-    assert result == "http://localhost/callback?error=access_denied&keep=1"
+    assert result == "http://localhost/callback?keep=1&error=access_denied"
 
 
 def test_decode_plain_text_is_rejected() -> None:

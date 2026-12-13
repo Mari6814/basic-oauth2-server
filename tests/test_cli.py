@@ -868,9 +868,9 @@ class TestConfigCleanupMore:
         capsys.readouterr()
         result = main(["--db", db, "config", "cleanup"])
         assert result == 0
-        out = capsys.readouterr().out
-        assert "Continue? [y/N]" in out
-        assert "Removed" in out
+        captured = capsys.readouterr()
+        assert "Continue? [y/N]" in captured.err
+        assert "Removed" in captured.out
         assert not config_file.exists()
         assert not Path(db).exists()
 
