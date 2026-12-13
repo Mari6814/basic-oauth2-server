@@ -353,7 +353,12 @@ def main(args: list[str] | None = None) -> int:
         return 0
 
     paths = AppPaths.discover()
-    paths.ensure_dirs()
+    read_only = parsed.command == "config" and parsed.config_command in (
+        "paths",
+        "show",
+    )
+    if not read_only:
+        paths.ensure_dirs()
     try:
         file_config = FileConfig.load(paths.config_file())
     except Exception as error:  # noqa: BLE001 - reported to the user
@@ -708,7 +713,7 @@ def _cmd_auth_codes(args, paths: AppPaths, file_config: FileConfig) -> int:
 def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
     """Handle the 'config' command."""
     if not args.config_command:
-        print("Usage: basic-oauth2-server config {paths,show,init}")
+        print("Usage: basic-oauth2-server config {paths,show,init,cleanup}")
         return 1
     if args.config_command == "paths":
         values = {
@@ -783,7 +788,11 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
         for path in targets:
             print(f"  {path}")
         if not args.yes:
-            answer = input("Continue? [y/N] ")
+            try:
+                answer = input("Continue? [y/N] ")
+            except EOFError:
+                print("Aborted.")
+                return 0
             if answer.strip().lower() not in ("y", "yes"):
                 print("Aborted.")
                 return 0
