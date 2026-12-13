@@ -772,7 +772,6 @@ def _cmd_config(args, paths: AppPaths, file_config: FileConfig) -> int:
                     Path(f"{db_path}-shm"),
                     paths.app_key_file(),
                     paths.state_dir / "server.json",
-                    paths.state_dir / "server.pid",
                 )
                 if path.is_file()
             }

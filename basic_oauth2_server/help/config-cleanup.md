@@ -1,7 +1,7 @@
 # config cleanup
 
 Delete the files this server created: the SQLite database (plus WAL/SHM), the
-config file, the generated app key and the server pid/info files. Empty app
+config file, the generated app key and the server info file. Empty app
 directories are removed afterwards.
 
 ```
