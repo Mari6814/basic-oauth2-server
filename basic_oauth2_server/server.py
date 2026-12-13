@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 from collections.abc import Generator
+from functools import lru_cache
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
@@ -792,6 +793,7 @@ def _render_oauth_error(
     return JSONResponse(
         status_code=status_code,
         content={"error": error, "error_description": description},
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -856,7 +858,7 @@ def run_server(
     }
     info_file.write_text(json.dumps(info, indent=2))
     os.chmod(info_file, 0o600)
-    print(f"Starting OAuth server on http://{config.host}:{config.port}")
+    print(f"Starting OAuth server on http://{config.host}:{config.port}", flush=True)
     events.server_started(host=config.host, port=config.port)
     server = uvicorn.Server(
         uvicorn.Config(
@@ -951,6 +953,7 @@ def _get_active_token_claims(
     return _verify_with_server_keys(config, algorithm, token)
 
 
+@lru_cache(maxsize=64)
 def _derive_public_key(private_key: bytes) -> Any:
     """Derive a public key object from PEM-encoded private key bytes."""
     loaded_private_key = serialization.load_pem_private_key(private_key, password=None)

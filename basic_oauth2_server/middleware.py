@@ -21,6 +21,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         "/authorize",
         "/authorize/consent",
         "/authorize/confirm",
+        "/oidc/userinfo",
     }
 
     def __init__(
@@ -84,11 +85,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 
 class TokenCacheControlMiddleware(BaseHTTPMiddleware):
-    """Add cache control headers to token endpoint responses."""
+    """Add cache control headers to responses that carry credentials or claims."""
+
+    CACHE_CONTROL_PATHS = {"/oauth2/token", "/oauth2/introspect", "/oidc/userinfo"}
 
     async def dispatch(self, request: Request, call_next) -> Response:
         response = await call_next(request)
-        if request.url.path == "/oauth2/token":
+        path = request.url.path
+        if path in self.CACHE_CONTROL_PATHS or path.startswith("/authorize"):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         return response
