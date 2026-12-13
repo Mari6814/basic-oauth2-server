@@ -1,9 +1,8 @@
 """In-memory rate limiter for OAuth endpoints."""
 
-import logging
 import time
 
-logger = logging.getLogger(__name__)
+from basic_oauth2_server.events import events
 
 
 class RateLimiter:
@@ -34,11 +33,7 @@ class RateLimiter:
         if len(self._trackers) >= self.maxsize:
             self._evict_expired()
         if len(self._trackers) >= self.maxsize:
-            logger.warning(
-                "Rate limiter at capacity (%d IPs), skipping %s",
-                self.maxsize,
-                client_ip,
-            )
+            events.rate_limit_capacity(ip=client_ip, max_entries=self.maxsize)
             return None
         self._trackers[client_ip] = []
         return self._trackers[client_ip]
@@ -62,11 +57,10 @@ class RateLimiter:
         now = time.time()
         tracker[:] = [ts for ts in tracker if now - ts < self.window_size]
         if len(tracker) >= self.requests_per_minute:
-            logger.info(
-                "Rate limit exceeded for IP %s: %d requests in %d seconds",
-                client_ip,
-                len(tracker),
-                self.window_size,
+            events.rate_limit_exceeded(
+                ip=client_ip,
+                requests=len(tracker),
+                window_seconds=self.window_size,
             )
             return True
         tracker.append(now)

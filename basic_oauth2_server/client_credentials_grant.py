@@ -1,17 +1,15 @@
 """Handle the client_credentials grant type."""
 
-import logging
 from typing import Literal
 
 from .db import ClientRepository, TokenRepository
+from .events import events
 from .exceptions import (
     InvalidAudienceException,
     InvalidClientException,
     InvalidScopeException,
     OAuthServerErrorException,
 )
-
-logger = logging.getLogger(__name__)
 
 
 def handle_client_credentials(
@@ -41,11 +39,6 @@ def handle_client_credentials(
             if requested_scope not in allowed_scopes
         ]
         if invalid_scopes:
-            logger.info(
-                "Client %s requested invalid scopes: %s",
-                client_id,
-                ", ".join(invalid_scopes),
-            )
             raise InvalidScopeException("Requested scopes not allowed for this client")
 
     if audience:
@@ -63,13 +56,14 @@ def handle_client_credentials(
             audience=audience,
         )
         client_repo.touch_last_used(client_id)
-        logger.info(
-            "Issued token for client: %s (algorithm: %s)",
-            client_id,
-            client.algorithm,
+        events.token_issued(
+            grant_type="client_credentials",
+            client_id=client_id,
+            user_id=None,
+            scope=scope,
         )
     except Exception as exc:
-        logger.error("Failed to create token for client %s: %s", client_id, exc)
+        events.token_issue_failed(client_id=client_id, error=str(exc))
         raise OAuthServerErrorException("Failed to create access token") from exc
 
     return {

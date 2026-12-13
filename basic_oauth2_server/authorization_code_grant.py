@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from basic_oauth2_server.consent_token import create_consent_token
 from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.events import events
 from basic_oauth2_server.logging_config import TRACE
 
 from .db import ClientRepository, TokenRepository
@@ -137,9 +138,7 @@ def handle_authorize(
         config=config,
     )
 
-    logger.debug(
-        "Consent token issued: client=%s user=%s", client_id, authorized_username
-    )
+    events.consent_token_issued(client_id=client_id, username=authorized_username)
     return {
         "type": "consent",
         "message": f"Application '{client.title}' is requesting access.",
@@ -192,11 +191,7 @@ def handle_authorize_confirm(
     if state is not None:
         params["state"] = state
     redirect_url = f"{redirect_uri}?{urlencode(params)}"
-    logger.info(
-        "Authorization code issued for client %s, user %s",
-        client_id,
-        username,
-    )
+    events.authorization_code_issued(client_id=client_id, user_id=username)
     return redirect_url
 
 
@@ -309,10 +304,11 @@ def handle_authorization_code(
     client_repo.touch_last_used(client_id)
     token_repo.prune_authorization_codes()
     token_repo.prune_refresh_tokens()
-    logger.info(
-        "Issued token via authorization_code for client: %s, user: %s",
-        client_id,
-        user_id,
+    events.token_issued(
+        grant_type="authorization_code",
+        client_id=client_id,
+        user_id=user_id,
+        scope=" ".join(scopes) if scopes else None,
     )
     return {
         "access_token": access_token,
@@ -390,10 +386,11 @@ def handle_refresh_token(
 
     client_repo.touch_last_used(client_id)
     token_repo.prune_refresh_tokens()
-    logger.info(
-        "Issued token via refresh_token for client: %s, user: %s",
-        client_id,
-        persisted_refresh_token.user_id,
+    events.token_issued(
+        grant_type="refresh_token",
+        client_id=client_id,
+        user_id=persisted_refresh_token.user_id,
+        scope=" ".join(scopes) if scopes else None,
     )
     return {
         "access_token": access_token,

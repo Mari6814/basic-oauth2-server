@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from basic_oauth2_server.config import ServerConfig
+from basic_oauth2_server.events import events
 from basic_oauth2_server.exceptions import InvalidGrantException
 from basic_oauth2_server.jwt import (
     Algorithm,
@@ -330,7 +331,7 @@ class ClientRepository:
         self._db._session.add(client)
         self._db._session.commit()
         self._db._session.refresh(client)
-        logger.info("Client created: %s (algorithm=%s)", client_id, algorithm.name)
+        events.client_created(client_id=client_id, algorithm=algorithm.name)
         return client
 
     def list(self) -> list[Client]:
@@ -341,11 +342,11 @@ class ClientRepository:
         """Delete a client by ID. Returns True if deleted, False if not found."""
         client = self._db._session.get(Client, client_id)
         if client is None:
-            logger.debug("Client not found for deletion: %s", client_id)
+            events.client_not_found(client_id=client_id)
             return False
         self._db._session.delete(client)
         self._db._session.commit()
-        logger.info("Client deleted: %s", client_id)
+        events.client_deleted(client_id=client_id)
         return True
 
     def touch_last_used(self, client_id: str) -> None:
@@ -354,7 +355,7 @@ class ClientRepository:
         if client is not None:
             client.last_used_at = datetime.now(timezone.utc)
             self._db._session.commit()
-            logger.debug("Client last_used updated: %s", client_id)
+            events.client_last_used(client_id=client_id)
 
 
 class UserRepository:
@@ -379,7 +380,7 @@ class UserRepository:
         self._db._session.add(user)
         self._db._session.commit()
         self._db._session.refresh(user)
-        logger.info("User created: %s", username)
+        events.user_created(username=username)
         return user
 
     def list(self) -> list[User]:
@@ -390,23 +391,23 @@ class UserRepository:
         """Delete a user by username. Returns True if deleted, False if not found."""
         user = self._db._session.get(User, username)
         if user is None:
-            logger.debug("User not found for deletion: %s", username)
+            events.user_not_found(username=username)
             return False
         self._db._session.delete(user)
         self._db._session.commit()
-        logger.info("User deleted: %s", username)
+        events.user_deleted(username=username)
         return True
 
     def update_password(self, username: str, password: str) -> bool:
         """Update a user's password. Returns True if updated, False if the user was not found."""
         user = self._db._session.get(User, username)
         if user is None:
-            logger.debug("User not found for password update: %s", username)
+            events.user_not_found(username=username)
             return False
         user.set_password(password)
         user.updated_at = datetime.now(timezone.utc)
         self._db._session.commit()
-        logger.info("Password updated for user: %s", username)
+        events.password_updated(username=username)
         return True
 
 
@@ -492,11 +493,8 @@ class TokenRepository:
             self._db._session.commit()
         except IntegrityError as exc:
             self._db._session.rollback()
-            logger.warning("Consent token replay for jti=%s", consent_jti)
+            events.consent_token_replayed(jti=consent_jti)
             raise InvalidGrantException("Consent token already used") from exc
-        logger.info(
-            "Authorization code created for client=%s user=%s", client_id, user_id
-        )
         return code
 
     def consume_authorization_code(self, code: str) -> AuthorizationCode | None:
@@ -514,11 +512,15 @@ class TokenRepository:
             .returning(AuthorizationCode.code)
         ).scalar()
         if returned_code is None:
-            logger.debug("Authorization code not found or invalid: %.8s...", code)
+            events.authorization_code_invalid()
             return None
         self._db._session.commit()
-        logger.info("Authorization code consumed: %.8s...", code)
-        return self._db._session.get(AuthorizationCode, returned_code)
+        auth_code = self._db._session.get(AuthorizationCode, returned_code)
+        if auth_code is not None:
+            events.authorization_code_consumed(
+                client_id=auth_code.client_id, user_id=auth_code.user_id
+            )
+        return auth_code
 
     def get_authorization_code(self, code: str) -> AuthorizationCode | None:
         """Retrieve an authorization code by value."""
@@ -533,7 +535,7 @@ class TokenRepository:
         )
         self._db._session.execute(delete(AuthorizationCode).where(prune_predicate))
         self._db._session.commit()
-        logger.info("Pruned %d authorization codes", int(deleted_count or 0))
+        events.authorization_codes_pruned(count=int(deleted_count or 0))
         return int(deleted_count or 0)
 
     def consume_refresh_token(self, token: str) -> RefreshToken | None:
@@ -546,15 +548,15 @@ class TokenRepository:
         now = datetime.now(timezone.utc)
         row = self._db._session.get(RefreshToken, stored_token)
         if row is None:
-            logger.debug("Refresh token not found: %.8s...", token)
+            events.refresh_token_not_found()
             return None
         if _ensure_utc(row.expires_at) <= now:
             self._db._session.delete(row)
             self._db._session.commit()
             return None
         if row.consumed_at is not None:
-            logger.warning(
-                "Refresh token reuse detected, revoking family %s", row.family_id
+            events.refresh_token_reused(
+                client_id=row.client_id, family_id=row.family_id
             )
             self._db._session.execute(
                 delete(RefreshToken).where(RefreshToken.family_id == row.family_id)
@@ -564,11 +566,7 @@ class TokenRepository:
         row.consumed_at = now
         self._db._session.commit()
         self._db._session.refresh(row)
-        logger.info(
-            "Refresh token consumed for client=%s user=%s",
-            row.client_id,
-            row.user_id,
-        )
+        events.refresh_token_consumed(client_id=row.client_id, user_id=row.user_id)
         return row
 
     def delete_refresh_token(self, token: str) -> bool:
@@ -579,7 +577,7 @@ class TokenRepository:
             return False
         self._db._session.delete(refresh_token)
         self._db._session.commit()
-        logger.info("Refresh token deleted: %.8s...", token)
+        events.refresh_token_deleted(client_id=refresh_token.client_id)
         return True
 
     def refresh_token_client(self, token: str) -> str | None:
@@ -596,7 +594,7 @@ class TokenRepository:
         )
         self._db._session.execute(delete(RefreshToken).where(prune_predicate))
         self._db._session.commit()
-        logger.info("Pruned %d refresh tokens", int(deleted_count or 0))
+        events.refresh_tokens_pruned(count=int(deleted_count or 0))
         return int(deleted_count or 0)
 
     def issue_access_token(
@@ -638,12 +636,6 @@ class TokenRepository:
                 issuer=self._config.app_url,
                 client_id=client.client_id,
             )
-        logger.info(
-            "Access token issued for client=%s subject=%s (alg=%s)",
-            client.client_id,
-            subject,
-            client.algorithm,
-        )
         return token
 
     def issue_id_token(
@@ -716,11 +708,10 @@ class TokenRepository:
             )
         )
         self._db._session.commit()
-        logger.info(
-            "Refresh token issued for client=%s user=%s (expires_in=%ds)",
-            client.client_id,
-            user_id,
-            self._config.refresh_token_expires_in,
+        events.refresh_token_issued(
+            client_id=client.client_id,
+            user_id=user_id,
+            expires_in=self._config.refresh_token_expires_in,
         )
         return token
 
@@ -762,7 +753,7 @@ class Database:
         self._db_path = db_path
         self._engine = engine
         self._session_factory = sessionmaker(bind=engine)
-        logger.info("Database configured: %s", db_path)
+        events.database_configured(db_path=str(db_path))
 
     def connect(self) -> DbSession:
         """Return a new database session wrapper."""
@@ -780,7 +771,7 @@ class Database:
         self._db_path = None
         self._engine = None
         self._session_factory = None
-        logger.info("Database reset")
+        events.database_reset()
 
 
 database = Database()
