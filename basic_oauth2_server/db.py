@@ -344,6 +344,16 @@ class ClientRepository:
         if client is None:
             events.client_not_found(client_id=client_id)
             return False
+        self._db._session.execute(
+            delete(RefreshToken)
+            .where(RefreshToken.client_id == client_id)
+            .execution_options(synchronize_session=False)
+        )
+        self._db._session.execute(
+            delete(AuthorizationCode)
+            .where(AuthorizationCode.client_id == client_id)
+            .execution_options(synchronize_session=False)
+        )
         self._db._session.delete(client)
         self._db._session.commit()
         events.client_deleted(client_id=client_id)
@@ -393,6 +403,16 @@ class UserRepository:
         if user is None:
             events.user_not_found(username=username)
             return False
+        self._db._session.execute(
+            delete(RefreshToken)
+            .where(RefreshToken.user_id == username)
+            .execution_options(synchronize_session=False)
+        )
+        self._db._session.execute(
+            delete(AuthorizationCode)
+            .where(AuthorizationCode.user_id == username)
+            .execution_options(synchronize_session=False)
+        )
         self._db._session.delete(user)
         self._db._session.commit()
         events.user_deleted(username=username)
@@ -509,6 +529,7 @@ class TokenRepository:
                 AuthorizationCode.expires_at > now,
             )
             .values(used=True)
+            .execution_options(synchronize_session=False)
             .returning(AuthorizationCode.code)
         ).scalar()
         if returned_code is None:
@@ -563,7 +584,23 @@ class TokenRepository:
             )
             self._db._session.commit()
             return None
-        row.consumed_at = now
+        changed = self._db._session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.token == stored_token,
+                RefreshToken.consumed_at.is_(None),
+            )
+            .values(consumed_at=now)
+        ).rowcount
+        if changed == 0:
+            events.refresh_token_reused(
+                client_id=row.client_id, family_id=row.family_id
+            )
+            self._db._session.execute(
+                delete(RefreshToken).where(RefreshToken.family_id == row.family_id)
+            )
+            self._db._session.commit()
+            return None
         self._db._session.commit()
         self._db._session.refresh(row)
         events.refresh_token_consumed(client_id=row.client_id, user_id=row.user_id)
