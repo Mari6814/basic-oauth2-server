@@ -104,11 +104,11 @@ def test_html_consent_flow(client: TestClient) -> None:
     # The page explains what is being consented to: user, app and scopes.
     assert "Signed in as <strong>alice</strong>" in response.text
     assert (
-        "The application <strong>app</strong> (<code>app</code>) is asking to "
-        "use your account with the scope <code>read</code>."
+        "The application <strong>app</strong> (<code>app</code>) is asking for "
+        "<code>read</code> access."
     ) in response.text
     assert (
-        "If you approve, you will be redirected to <code>http://localhost/callback</code>."
+        "Either choice returns you to <code>http://localhost/callback</code>."
         in response.text
     )
     assert "credentials stay with" not in response.text
