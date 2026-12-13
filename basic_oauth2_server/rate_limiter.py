@@ -12,8 +12,8 @@ class RateLimiter:
     Each instance carries its own state, so creating a new instance gives a
     clean slate — no global variables, no cache clearing needed in tests.
 
-    Once the tracker is full (maxsize IPs), new IPs are not tracked and their
-    requests are allowed through rather than incorrectly blocking them.
+    Once the tracker is full (maxsize IPs), the oldest bucket is evicted so
+    the map stays bounded and new addresses still get a fresh bucket.
     """
 
     def __init__(
@@ -34,7 +34,8 @@ class RateLimiter:
             self._evict_expired()
         if len(self._trackers) >= self.maxsize:
             events.rate_limit_capacity(ip=client_ip, max_entries=self.maxsize)
-            return None
+            oldest = next(iter(self._trackers))
+            del self._trackers[oldest]
         self._trackers[client_ip] = []
         return self._trackers[client_ip]
 
